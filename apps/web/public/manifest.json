@@ -1,0 +1,10 @@
+{
+  "name": "VYORA — Progress, in motion.",
+  "short_name": "VYORA",
+  "description": "Adaptive CS & AI/ML internship roadmap, YouTube-style resource tracker, SM-2 DSA queue, and proof-of-work portfolio for Indian college students.",
+  "start_url": "/dashboard",
+  "display": "standalone",
+  "background_color": "#070b14",
+  "theme_color": "#10b981",
+  "icons": []
+}

@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "name": "VYORA — Progress, in motion.",
+  "version": "1.0.0",
+  "description": "Automatically sync YouTube playlist watch bars and documentation reading progress to your VYORA dashboard.",
+  "permissions": ["storage", "activeTab"],
+  "host_permissions": [
+    "https://www.youtube.com/*",
+    "https://www.learncpp.com/*",
+    "https://developer.mozilla.org/*",
+    "https://nptel.ac.in/*",
+    "https://fastapi.tiangolo.com/*",
+    "https://react.dev/*",
+    "https://www.kaggle.com/*",
+    "https://docs.streamlit.io/*",
+    "https://huggingface.co/*",
+    "http://localhost:3000/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "VYORA Watch-Bar Sync"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.youtube.com/watch*",
+        "https://www.learncpp.com/*",
+        "https://developer.mozilla.org/*",
+        "https://nptel.ac.in/*",
+        "https://fastapi.tiangolo.com/*",
+        "https://react.dev/*",
+        "https://www.kaggle.com/*",
+        "https://docs.streamlit.io/*",
+        "https://huggingface.co/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
