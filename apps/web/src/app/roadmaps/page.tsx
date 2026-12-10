@@ -1,13 +1,13 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { Navbar } from '@/components/Navbar';
 import type { Roadmap, RoadmapNode, NodeStatus } from '@/types/database';
 import { GitFork, CheckCircle2, Circle, FastForward } from 'lucide-react';
 
 export default function RoadmapsPage() {
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
   const [roadmaps, setRoadmaps] = useState<Roadmap[]>([]);
   const [selectedId, setSelectedId] = useState<string>('');
   const [nodes, setNodes] = useState<RoadmapNode[]>([]);

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { Navbar } from '@/components/Navbar';
 import type { Opportunity } from '@/types/database';
@@ -15,7 +15,7 @@ interface PodSummary {
 }
 
 export default function OpportunitiesAndPodsPage() {
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
   const [userYear, setUserYear] = useState<number>(1);
   const [onlyMyYear, setOnlyMyYear] = useState(true);

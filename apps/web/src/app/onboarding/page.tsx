@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import type { TargetTrack } from '@/types/database';
@@ -16,7 +16,7 @@ const KNOWN_SKILL_OPTIONS = [
 
 export default function OnboardingPage() {
   const router = useRouter();
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
 
   const [fullName, setFullName] = useState('');
   const [college, setCollege] = useState('');

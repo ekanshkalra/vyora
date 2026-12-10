@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { Navbar } from '@/components/Navbar';
 import { generateAtsLatex } from '@/lib/resumeLatex';
@@ -8,7 +8,7 @@ import type { Profile, PortfolioProject } from '@/types/database';
 import { Download, Printer, Plus } from 'lucide-react';
 
 export default function ResumeBuilderPage() {
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [projects, setProjects] = useState<PortfolioProject[]>([]);
   const [dsaCount, setDsaCount] = useState(0);

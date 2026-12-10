@@ -1,13 +1,13 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { Navbar } from '@/components/Navbar';
 import type { ResourceItem, ResourceType, PriorityLevel, UserResourceProgress } from '@/types/database';
 import { ExternalLink, PlusCircle, Trash2 } from 'lucide-react';
 
 export default function MyLibraryPage() {
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
   const [resources, setResources] = useState<ResourceItem[]>([]);
   const [progressMap, setProgressMap] = useState<Record<string, UserResourceProgress>>({});
   const [userId, setUserId] = useState<string>('');

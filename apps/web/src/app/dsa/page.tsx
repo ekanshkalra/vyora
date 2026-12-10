@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { Navbar } from '@/components/Navbar';
 import { calculateNextReview } from '@/lib/sm2';
@@ -14,7 +14,7 @@ const TOPICS = [
 ];
 
 export default function DsaQueuePage() {
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
   const [problems, setProblems] = useState<DsaProblem[]>([]);
   const [lcUser, setLcUser] = useState('');
   const [ghUser, setGhUser] = useState('');

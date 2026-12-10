@@ -1,10 +1,11 @@
 'use client';
 
+import { useMemo } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import {
-  LayoutDashboard, Map, BookmarkPlus, Terminal, Compass, FileText, LogOut, User
+  LayoutDashboard, Map, BookmarkPlus, Terminal, Compass, FileText, LogOut, User, Settings
 } from 'lucide-react';
 
 interface NavbarProps {
@@ -24,7 +25,7 @@ const LINKS = [
 export function Navbar({ handle, streakDays = 0 }: NavbarProps) {
   const pathname = usePathname();
   const router = useRouter();
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
 
   async function handleSignOut() {
     await supabase.auth.signOut();
@@ -45,14 +46,14 @@ export function Navbar({ handle, streakDays = 0 }: NavbarProps) {
           </div>
         </Link>
 
-        <nav className="hidden md:flex items-center gap-1">
+        <nav className="flex items-center gap-1 overflow-x-auto min-w-0">
           {LINKS.map(({ href, label, icon: Icon }) => {
             const active = pathname.startsWith(href);
             return (
               <Link
                 key={href}
                 href={href}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition ${
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap ${
                   active
                     ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/40'
                     : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
@@ -64,7 +65,7 @@ export function Navbar({ handle, streakDays = 0 }: NavbarProps) {
           })}
         </nav>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <span className="hidden sm:inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
             {streakDays}d streak
           </span>
@@ -76,6 +77,18 @@ export function Navbar({ handle, streakDays = 0 }: NavbarProps) {
               <User className="w-3.5 h-3.5 text-emerald-400" /> @{handle}
             </Link>
           )}
+          <Link
+            href="/settings"
+            title="Profile & Settings"
+            aria-label="Profile & Settings"
+            className={`p-2 rounded-xl transition ${
+              pathname.startsWith('/settings')
+                ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/40'
+                : 'text-slate-400 hover:text-white hover:bg-slate-800'
+            }`}
+          >
+            <Settings className="w-4 h-4" />
+          </Link>
           <button
             type="button"
             onClick={handleSignOut}
