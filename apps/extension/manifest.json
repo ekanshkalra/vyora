@@ -3,7 +3,10 @@
   "name": "VYORA — Progress, in motion.",
   "version": "1.0.0",
   "description": "Automatically sync YouTube playlist watch bars and documentation reading progress to your VYORA dashboard.",
-  "permissions": ["storage", "activeTab"],
+  "permissions": [
+    "storage",
+    "activeTab"
+  ],
   "host_permissions": [
     "https://www.youtube.com/*",
     "https://www.learncpp.com/*",
@@ -14,7 +17,8 @@
     "https://www.kaggle.com/*",
     "https://docs.streamlit.io/*",
     "https://huggingface.co/*",
-    "http://localhost:3000/*"
+    "http://localhost:3000/*",
+    "https://vyora-indol-zeta.vercel.app/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -36,7 +40,9 @@
         "https://docs.streamlit.io/*",
         "https://huggingface.co/*"
       ],
-      "js": ["content.js"],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle"
     }
   ]
