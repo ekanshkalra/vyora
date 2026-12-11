@@ -1,26 +1,30 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
+import { useProfile } from '@/components/ProfileProvider';
 import { Navbar } from '@/components/Navbar';
 import { PageHeader } from '@/components/ui/PageHeader';
-import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { FieldLabel, Input, Textarea } from '@/components/ui/Input';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { useToast } from '@/components/ui/Toast';
 import { generateAtsLatex } from '@/lib/resumeLatex';
-import type { Profile, PortfolioProject } from '@/types/database';
+import type { PortfolioProject } from '@/types/database';
 import { Download, Printer, Plus, Trash2, Star, FolderGit2 } from 'lucide-react';
 
 export default function ResumeBuilderPage() {
+  const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
+  const { session, profile, authChecked, loading: profileLoading } = useProfile();
   const { toast } = useToast();
 
   const [loading, setLoading] = useState(true);
-  const [profile, setProfile] = useState<Profile | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [projects, setProjects] = useState<PortfolioProject[]>([]);
   const [dsaCount, setDsaCount] = useState(0);
 
@@ -33,65 +37,79 @@ export default function ResumeBuilderPage() {
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    let active = true;
-    async function loadAll() {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!active) return;
-      if (!user) {
-        setLoading(false);
+    if (authChecked && !session?.user) {
+      router.replace('/');
+    }
+  }, [authChecked, router, session?.user]);
+
+  const loadProjects = useCallback(async () => {
+    const userId = session?.user?.id;
+    if (!userId) return;
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const [{ data: projs, error: projErr }, { count, error: countErr }] = await Promise.all([
+        supabase.from('projects').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
+        supabase.from('dsa_problems').select('id', { count: 'exact', head: true }).eq('user_id', userId)
+      ]);
+
+      if (projErr || countErr) {
+        setLoadError((projErr || countErr)?.message || 'Failed to load resume data.');
         return;
       }
-      const [{ data: prof }, { data: projs }, { count }] = await Promise.all([
-        supabase.from('profiles').select('*').eq('id', user.id).single(),
-        supabase.from('projects').select('*').eq('user_id', user.id).order('created_at', { ascending: false }),
-        supabase.from('dsa_problems').select('id', { count: 'exact', head: true }).eq('user_id', user.id)
-      ]);
-      if (!active) return;
-      if (prof) setProfile(prof as Profile);
+
       setProjects((projs || []) as PortfolioProject[]);
       setDsaCount(count || 0);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Network error loading resume data.');
+    } finally {
       setLoading(false);
     }
-    loadAll();
-    return () => {
-      active = false;
-    };
-  }, [supabase]);
+  }, [session?.user?.id, supabase]);
+
+  useEffect(() => {
+    if (session?.user?.id) {
+      loadProjects();
+    }
+  }, [loadProjects, session?.user?.id]);
 
   async function addProject(e: React.FormEvent) {
     e.preventDefault();
-    if (!profile || !title.trim()) return;
+    const userId = session?.user?.id;
+    if (!userId || !title.trim()) return;
     setSaving(true);
-    const { data, error } = await supabase
-      .from('projects')
-      .insert({
-        user_id: profile.id,
-        title: title.trim(),
-        window_label: windowLabel.trim() || '2026–2027',
-        tech_stack: stack
-          .split(',')
-          .map(s => s.trim())
-          .filter(Boolean),
-        repo_url: repoUrl.trim(),
-        impact_summary: impact.trim(),
-        is_featured: true
-      })
-      .select()
-      .single();
+    try {
+      const { data, error } = await supabase
+        .from('projects')
+        .insert({
+          user_id: userId,
+          title: title.trim(),
+          window_label: windowLabel.trim() || '2026–2027',
+          tech_stack: stack
+            .split(',')
+            .map(s => s.trim())
+            .filter(Boolean),
+          repo_url: repoUrl.trim(),
+          impact_summary: impact.trim(),
+          is_featured: true
+        })
+        .select()
+        .single();
 
-    setSaving(false);
+      if (error) {
+        toast({ title: 'Could not add project', description: error.message, tone: 'error' });
+        return;
+      }
 
-    if (error) {
-      toast({ title: 'Could not add project', description: error.message, tone: 'error' });
-      return;
-    }
-
-    if (data) {
-      setProjects(prev => [data as PortfolioProject, ...prev]);
-      setTitle('');
-      setRepoUrl('');
-      setImpact('');
-      toast({ title: 'Project added to resume', tone: 'success' });
+      if (data) {
+        setProjects(prev => [data as PortfolioProject, ...prev]);
+        setTitle('');
+        setRepoUrl('');
+        setImpact('');
+        toast({ title: 'Project added to resume', tone: 'success' });
+      }
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -136,11 +154,12 @@ export default function ResumeBuilderPage() {
   }
 
   const featuredProjects = projects.filter(p => p.is_featured);
+  const isFetching = loading || (profileLoading && !profile);
 
   return (
     <div className="vyora-shell-page min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] print:bg-white">
       <div className="print:hidden">
-        <Navbar handle={profile?.handle} streakDays={profile?.streak_days} />
+        <Navbar />
       </div>
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6 vyora-enter print:max-w-none print:p-0">
@@ -151,10 +170,10 @@ export default function ResumeBuilderPage() {
             description="Manage featured projects and export your verified VYORA profile to LaTeX or a clean 1-page printable PDF."
             actions={
               <>
-                <Button type="button" variant="secondary" onClick={() => window.print()} disabled={loading}>
+                <Button type="button" variant="secondary" onClick={() => window.print()} disabled={isFetching}>
                   <Printer className="w-4 h-4" /> Print / PDF
                 </Button>
-                <Button type="button" onClick={downloadTex} disabled={loading || !profile}>
+                <Button type="button" onClick={downloadTex} disabled={isFetching || !profile}>
                   <Download className="w-4 h-4" /> Export LaTeX (.tex)
                 </Button>
               </>
@@ -162,16 +181,23 @@ export default function ResumeBuilderPage() {
           />
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left Editor Panel (Theme-consistent Dark/Light UI) */}
-          <div className="lg:col-span-5 space-y-4 print:hidden">
-            <Card className="p-5 space-y-4">
-              <CardHeader>
-                <div>
-                  <CardTitle>Add Project</CardTitle>
-                  <CardDescription>Featured projects appear on both your resume and public profile</CardDescription>
-                </div>
-              </CardHeader>
+        {loadError && (
+          <div className="print:hidden">
+            <ErrorBanner title="Could not load projects" message={loadError} onRetry={loadProjects} />
+          </div>
+        )}
+
+        {/* Split Studio Workbench */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+          {/* Left Split Panel: Editor Controls (Theme-consistent, zero card clutter) */}
+          <div className="lg:col-span-5 lg:pr-6 lg:border-r lg:border-[var(--border)] space-y-8 print:hidden">
+            <section className="space-y-4">
+              <div>
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">Add Engineering Project</h2>
+                <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                  Starred projects populate both your resume sheet and public profile.
+                </p>
+              </div>
 
               <form onSubmit={addProject} className="space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -232,29 +258,31 @@ export default function ResumeBuilderPage() {
                   <Plus className="w-4 h-4" /> Add Project
                 </Button>
               </form>
-            </Card>
+            </section>
 
-            <Card className="p-5 space-y-3">
+            <section className="pt-6 border-t border-[var(--border)] space-y-3">
               <div className="flex items-center justify-between">
-                <CardTitle>Saved Projects ({projects.length})</CardTitle>
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                  Saved Projects ({projects.length})
+                </h2>
                 <Badge variant="accent">{featuredProjects.length} on resume</Badge>
               </div>
 
               {loading ? (
                 <div className="space-y-2">
-                  <Skeleton className="h-14 w-full" />
-                  <Skeleton className="h-14 w-full" />
+                  <Skeleton className="h-12 w-full" />
+                  <Skeleton className="h-12 w-full" />
                 </div>
               ) : projects.length === 0 ? (
                 <EmptyState
                   icon={FolderGit2}
                   title="No projects added yet"
-                  description="Add a project above to include it in your ATS resume and LaTeX export."
+                  description="Add a project above to populate your ATS resume and LaTeX export."
                 />
               ) : (
-                <div className="divide-y divide-[var(--border)]">
+                <div className="divide-y divide-[var(--border)] border-y border-[var(--border)]">
                   {projects.map(p => (
-                    <div key={p.id} className="py-3 first:pt-0 last:pb-0 flex items-start justify-between gap-3">
+                    <div key={p.id} className="py-3 flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-[var(--text-primary)] truncate">{p.title}</div>
                         <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
@@ -269,7 +297,7 @@ export default function ResumeBuilderPage() {
                           className={`p-1.5 rounded-md border text-xs transition-colors ${
                             p.is_featured
                               ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent)]'
-                              : 'bg-[var(--bg-canvas)] border-[var(--border)] text-[var(--text-muted)]'
+                              : 'bg-[var(--bg-secondary)] border-[var(--border)] text-[var(--text-muted)]'
                           }`}
                         >
                           <Star className="w-3.5 h-3.5" />
@@ -278,7 +306,7 @@ export default function ResumeBuilderPage() {
                           type="button"
                           onClick={() => removeProject(p)}
                           aria-label={`Remove ${p.title}`}
-                          className="p-1.5 rounded-md border border-transparent text-[var(--text-muted)] hover:text-[var(--error)] hover:bg-[var(--error-soft)] transition-colors"
+                          className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--error)] hover:bg-[var(--error-soft)] transition-colors"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -287,14 +315,14 @@ export default function ResumeBuilderPage() {
                   ))}
                 </div>
               )}
-            </Card>
+            </section>
           </div>
 
-          {/* Right Paper Preview (Isolated Conventional Document Sheet) */}
+          {/* Right Split Panel: Isolated Conventional Paper Sheet */}
           <div className="lg:col-span-7 print:col-span-12">
-            <div className="mb-2 flex items-center justify-between text-xs text-[var(--text-muted)] print:hidden">
+            <div className="mb-2.5 flex items-center justify-between text-xs text-[var(--text-muted)] print:hidden">
               <span>Live 1-Page ATS Document Preview</span>
-              <span className="font-mono">US Letter · Conventional Print Styling</span>
+              <span className="font-mono">US Letter · Conventional Print Sheet</span>
             </div>
 
             <section
@@ -302,7 +330,7 @@ export default function ResumeBuilderPage() {
               className="bg-white text-[#111827] border border-[#D1D5DB] rounded-lg p-7 sm:p-10 shadow-sm space-y-5 print:border-0 print:shadow-none print:rounded-none print:p-0"
               style={{ fontFamily: 'Georgia, Cambria, "Times New Roman", Times, serif' }}
             >
-              {loading ? (
+              {isFetching ? (
                 <div className="space-y-4 animate-pulse">
                   <div className="h-7 w-48 mx-auto rounded bg-neutral-200" />
                   <div className="h-3 w-72 mx-auto rounded bg-neutral-200" />

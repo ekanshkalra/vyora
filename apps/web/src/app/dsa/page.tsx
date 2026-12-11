@@ -1,21 +1,23 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
+import { useProfile } from '@/components/ProfileProvider';
 import { Navbar } from '@/components/Navbar';
 import { PageHeader } from '@/components/ui/PageHeader';
-import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { FieldLabel, Input, Select } from '@/components/ui/Input';
 import { ProgressBar } from '@/components/ui/ProgressBar';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/Table';
 import { useToast } from '@/components/ui/Toast';
 import { calculateNextReview } from '@/lib/sm2';
 import type { DsaProblem } from '@/types/database';
-import { RefreshCw, Brain, Plus, CheckCircle2, Search, Terminal } from 'lucide-react';
+import { RefreshCw, Brain, Plus, CheckCircle2, Search, Terminal, AlertCircle } from 'lucide-react';
 
 const TOPICS = [
   'Arrays & Strings',
@@ -37,16 +39,23 @@ function difficultyBadge(diff: 'easy' | 'medium' | 'hard'): 'success' | 'warning
 }
 
 export default function DsaQueuePage() {
+  const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
+  const { session, profile, authChecked, patchProfile } = useProfile();
   const { toast } = useToast();
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [problems, setProblems] = useState<DsaProblem[]>([]);
+
+  // External Sync State
   const [lcUser, setLcUser] = useState('');
   const [ghUser, setGhUser] = useState('');
+  const [handlesSeeded, setHandlesSeeded] = useState(false);
   const [lcStats, setLcStats] = useState<{ total: number; easy: number; medium: number; hard: number } | null>(null);
   const [ghStats, setGhStats] = useState<{ publicRepos: number; recentPushEvents: number } | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<{ tone: 'error' | 'warning' | 'success'; text: string } | null>(null);
 
   // Add problem form
   const [title, setTitle] = useState('');
@@ -62,104 +71,186 @@ export default function DsaQueuePage() {
   const [search, setSearch] = useState('');
 
   useEffect(() => {
-    let active = true;
-    async function loadData() {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!active) return;
-      if (!user) {
-        setLoading(false);
+    if (authChecked && !session?.user) {
+      router.replace('/');
+    }
+  }, [authChecked, router, session?.user]);
+
+  useEffect(() => {
+    if (profile && !handlesSeeded) {
+      setLcUser(profile.leetcode_username || '');
+      setGhUser(profile.github_username || '');
+      setHandlesSeeded(true);
+    }
+  }, [handlesSeeded, profile]);
+
+  const loadProblems = useCallback(async () => {
+    const userId = session?.user?.id;
+    if (!userId) return;
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const { data, error } = await supabase
+        .from('dsa_problems')
+        .select('*')
+        .eq('user_id', userId)
+        .order('solved_at', { ascending: false });
+
+      if (error) {
+        setLoadError(error.message || 'Failed to load DSA problems.');
         return;
       }
-      const [{ data: probs }, { data: prof }] = await Promise.all([
-        supabase.from('dsa_problems').select('*').eq('user_id', user.id).order('solved_at', { ascending: false }),
-        supabase.from('profiles').select('leetcode_username, github_username').eq('id', user.id).single()
-      ]);
-      if (!active) return;
-      setProblems((probs || []) as DsaProblem[]);
-      if (prof?.leetcode_username) setLcUser(prof.leetcode_username);
-      if (prof?.github_username) setGhUser(prof.github_username);
+      setProblems((data || []) as DsaProblem[]);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Network error loading DSA problems.');
+    } finally {
       setLoading(false);
     }
-    loadData();
-    return () => {
-      active = false;
-    };
-  }, [supabase]);
+  }, [session?.user?.id, supabase]);
 
+  useEffect(() => {
+    if (session?.user?.id) {
+      loadProblems();
+    }
+  }, [loadProblems, session?.user?.id]);
+
+  // BUG-03 Fix: always terminate loading, clear stale stats, handle partial & error states accurately
   async function syncExternalPlatforms() {
+    const userId = session?.user?.id;
+    const trimmedLc = lcUser.trim();
+    const trimmedGh = ghUser.trim();
+
     setSyncing(true);
-    const { data: { user } } = await supabase.auth.getUser();
-    if (user) {
-      await supabase
-        .from('profiles')
-        .update({
-          leetcode_username: lcUser.trim(),
-          github_username: ghUser.trim()
-        })
-        .eq('id', user.id);
-    }
-    let syncedAny = false;
-    if (lcUser.trim()) {
-      const r = await fetch(`/api/sync/leetcode?username=${encodeURIComponent(lcUser.trim())}`);
-      if (r.ok) {
-        setLcStats(await r.json());
-        syncedAny = true;
+    setSyncNotice(null);
+
+    if (!trimmedLc) setLcStats(null);
+    if (!trimmedGh) setGhStats(null);
+
+    try {
+      if (userId) {
+        const { error: saveErr } = await supabase
+          .from('profiles')
+          .update({
+            leetcode_username: trimmedLc,
+            github_username: trimmedGh
+          })
+          .eq('id', userId);
+
+        if (saveErr) {
+          setSyncNotice({ tone: 'error', text: `Failed to save handles: ${saveErr.message}` });
+          toast({ title: 'Could not save handles', description: saveErr.message, tone: 'error' });
+          return;
+        }
+        patchProfile({ leetcode_username: trimmedLc, github_username: trimmedGh });
       }
-    }
-    if (ghUser.trim()) {
-      const r = await fetch(`/api/sync/github?username=${encodeURIComponent(ghUser.trim())}`);
-      if (r.ok) {
-        setGhStats(await r.json());
-        syncedAny = true;
+
+      if (!trimmedLc && !trimmedGh) {
+        setSyncNotice({ tone: 'warning', text: 'Enter a LeetCode or GitHub username to sync.' });
+        return;
       }
+
+      const errors: string[] = [];
+      const successes: string[] = [];
+
+      const tasks: Promise<void>[] = [];
+
+      if (trimmedLc) {
+        tasks.push(
+          (async () => {
+            const res = await fetch(`/api/sync/leetcode?username=${encodeURIComponent(trimmedLc)}`);
+            const body = await res.json().catch(() => null);
+            if (!res.ok || !body) {
+              setLcStats(null);
+              errors.push(`LeetCode: ${body?.error || `HTTP ${res.status}`}`);
+            } else {
+              setLcStats(body);
+              successes.push('LeetCode');
+            }
+          })()
+        );
+      }
+
+      if (trimmedGh) {
+        tasks.push(
+          (async () => {
+            const res = await fetch(`/api/sync/github?username=${encodeURIComponent(trimmedGh)}`);
+            const body = await res.json().catch(() => null);
+            if (!res.ok || !body) {
+              setGhStats(null);
+              errors.push(`GitHub: ${body?.error || `HTTP ${res.status}`}`);
+            } else {
+              setGhStats(body);
+              successes.push('GitHub');
+            }
+          })()
+        );
+      }
+
+      await Promise.all(tasks);
+
+      if (errors.length === 0 && successes.length > 0) {
+        const msg = `Synced ${successes.join(' & ')} successfully.`;
+        setSyncNotice({ tone: 'success', text: msg });
+        toast({ title: msg, tone: 'success' });
+      } else if (successes.length > 0 && errors.length > 0) {
+        const msg = `Synced ${successes.join(', ')}. ${errors.join(' · ')}`;
+        setSyncNotice({ tone: 'warning', text: msg });
+        toast({ title: 'Partial sync completed', description: errors.join(' · '), tone: 'info' });
+      } else {
+        const msg = errors.join(' · ') || 'Sync failed.';
+        setSyncNotice({ tone: 'error', text: msg });
+        toast({ title: 'Sync failed', description: msg, tone: 'error' });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Network error during sync.';
+      setSyncNotice({ tone: 'error', text: msg });
+      toast({ title: 'Network error during sync', description: msg, tone: 'error' });
+    } finally {
+      setSyncing(false);
     }
-    setSyncing(false);
-    toast({
-      title: syncedAny ? 'Profiles synced' : 'Saved usernames',
-      description: syncedAny ? 'Fetched live metrics from connected platforms.' : 'Enter a valid handle to pull stats.',
-      tone: syncedAny ? 'success' : 'info'
-    });
   }
 
   async function addProblem(e: React.FormEvent) {
     e.preventDefault();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user || !title.trim()) return;
+    const userId = session?.user?.id;
+    if (!userId || !title.trim()) return;
 
     setSubmitting(true);
-    const firstReview = usedHint ? calculateNextReview(3, 0, 0, 2.5) : null;
-    const { data, error } = await supabase
-      .from('dsa_problems')
-      .insert({
-        user_id: user.id,
-        title: title.trim(),
-        platform,
-        topic,
-        difficulty,
-        used_hint: usedHint,
-        interval_days: firstReview?.intervalDays || 0,
-        ease_factor: firstReview?.easeFactor || 2.5,
-        repetitions: 0,
-        next_review_at: firstReview?.nextReviewAt || null
-      })
-      .select()
-      .single();
+    try {
+      const firstReview = usedHint ? calculateNextReview(3, 0, 0, 2.5) : null;
+      const { data, error } = await supabase
+        .from('dsa_problems')
+        .insert({
+          user_id: userId,
+          title: title.trim(),
+          platform,
+          topic,
+          difficulty,
+          used_hint: usedHint,
+          interval_days: firstReview?.intervalDays || 0,
+          ease_factor: firstReview?.easeFactor || 2.5,
+          repetitions: 0,
+          next_review_at: firstReview?.nextReviewAt || null
+        })
+        .select()
+        .single();
 
-    setSubmitting(false);
+      if (error) {
+        toast({ title: 'Could not log problem', description: error.message, tone: 'error' });
+        return;
+      }
 
-    if (error) {
-      toast({ title: 'Could not log problem', description: error.message, tone: 'error' });
-      return;
-    }
-
-    if (data) {
-      setProblems(prev => [data as DsaProblem, ...prev]);
-      setTitle('');
-      toast({
-        title: 'Problem logged',
-        description: usedHint ? 'Scheduled for SM-2 spaced repetition.' : 'Recorded in your solved archive.',
-        tone: 'success'
-      });
+      if (data) {
+        setProblems(prev => [data as DsaProblem, ...prev]);
+        setTitle('');
+        toast({
+          title: 'Problem logged',
+          description: usedHint ? 'Scheduled for SM-2 spaced repetition.' : 'Saved to problem log.',
+          tone: 'success'
+        });
+      }
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -213,11 +304,11 @@ export default function DsaQueuePage() {
     <div className="vyora-shell-page min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <Navbar />
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6 vyora-enter">
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8 vyora-enter">
         <PageHeader
           eyebrow="Problem Solving & Retention"
           title="DSA & SM-2 Spaced Repetition"
-          description="Sync live LeetCode and GitHub metrics, log solved problems, and re-solve hint-assisted problems on a 3/7/21-day schedule."
+          description="Sync live LeetCode and GitHub metrics, log solved problems, and re-solve hint-assisted problems on an automatic 3/7/21-day schedule."
           actions={
             <div className="flex items-center gap-2">
               <Badge variant="accent">
@@ -230,22 +321,27 @@ export default function DsaQueuePage() {
           }
         />
 
-        {/* Master Progress & Platform Sync */}
-        <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <Card className="lg:col-span-5 p-5 flex flex-col justify-between gap-4">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <CardTitle>Interview Sheet Target</CardTitle>
-                <span className="font-mono text-xs tabular-nums text-[var(--accent)]">{targetProgress}%</span>
-              </div>
-              <div className="font-mono text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
-                {problems.length}{' '}
-                <span className="text-sm font-normal text-[var(--text-muted)]">/ 185 problems</span>
-              </div>
-              <ProgressBar value={targetProgress} tone="accent" height="sm" />
-            </div>
+        {loadError && (
+          <ErrorBanner
+            title="Could not load DSA log"
+            message={loadError}
+            onRetry={loadProblems}
+          />
+        )}
 
-            <div className="flex flex-wrap gap-1.5 pt-2 border-t border-[var(--border)]">
+        {/* Top Split Strip: Progress Overview (5 cols) | External Profile Sync (7 cols) */}
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 pb-6 border-b border-[var(--border)]">
+          <div className="lg:col-span-5 lg:pr-6 lg:border-r lg:border-[var(--border)] space-y-3">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-[var(--text-secondary)]">185-Problem Interview Target</span>
+              <span className="font-mono tabular-nums text-[var(--accent)]">{targetProgress}%</span>
+            </div>
+            <div className="font-mono text-2xl font-semibold tabular-nums">
+              {problems.length} <span className="text-sm font-normal text-[var(--text-muted)]">/ 185 solved</span>
+            </div>
+            <ProgressBar value={targetProgress} tone="accent" height="sm" />
+
+            <div className="flex flex-wrap gap-1.5 pt-2">
               <button
                 type="button"
                 onClick={() => setTopicFilter('ALL')}
@@ -255,7 +351,7 @@ export default function DsaQueuePage() {
                     : 'text-[var(--text-muted)] border-transparent hover:text-[var(--text-primary)]'
                 }`}
               >
-                All Topics
+                All ({problems.length})
               </button>
               {TOPICS.map(t => {
                 const count = problems.filter(p => p.topic === t).length;
@@ -268,7 +364,7 @@ export default function DsaQueuePage() {
                     className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${
                       active
                         ? 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent-border)]'
-                        : 'bg-[var(--bg-canvas)] text-[var(--text-secondary)] border-[var(--border)] hover:border-[var(--border-strong)]'
+                        : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] border-[var(--border)] hover:border-[var(--border-strong)]'
                     }`}
                   >
                     <span>{t}</span>
@@ -277,16 +373,10 @@ export default function DsaQueuePage() {
                 );
               })}
             </div>
-          </Card>
+          </div>
 
-          <Card className="lg:col-span-7 p-5 space-y-4">
-            <CardHeader>
-              <div>
-                <CardTitle>External Profile Sync</CardTitle>
-                <CardDescription>Pull verified submission totals and recent push activity</CardDescription>
-              </div>
-            </CardHeader>
-
+          <div className="lg:col-span-7 space-y-3">
+            <div className="text-xs font-medium text-[var(--text-secondary)]">External Profile Sync</div>
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
               <div className="sm:col-span-5">
                 <FieldLabel htmlFor="lc-user">LeetCode Username</FieldLabel>
@@ -307,31 +397,39 @@ export default function DsaQueuePage() {
                 />
               </div>
               <div className="sm:col-span-2">
-                <Button
-                  type="button"
-                  onClick={syncExternalPlatforms}
-                  loading={syncing}
-                  className="w-full"
-                >
+                <Button type="button" onClick={syncExternalPlatforms} loading={syncing} className="w-full">
                   {!syncing && <RefreshCw className="w-3.5 h-3.5" />}
                   Sync
                 </Button>
               </div>
             </div>
 
+            {syncNotice && (
+              <div
+                className={`flex items-center gap-2 text-xs px-3 py-2 rounded-lg border ${
+                  syncNotice.tone === 'error'
+                    ? 'bg-[var(--error-soft)] border-[var(--error)]/30 text-[var(--error)]'
+                    : syncNotice.tone === 'warning'
+                      ? 'bg-[var(--warning-soft)] border-[var(--warning)]/30 text-[var(--warning)]'
+                      : 'bg-[var(--success-soft)] border-[var(--success)]/30 text-[var(--success)]'
+                }`}
+              >
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>{syncNotice.text}</span>
+              </div>
+            )}
+
             {(lcStats || ghStats) && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+              <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-[var(--border)] border border-[var(--border)] rounded-lg bg-[var(--bg-secondary)]/60">
                 {lcStats && (
                   <>
-                    <div className="rounded-lg bg-[var(--bg-canvas)] border border-[var(--border)] p-3">
+                    <div className="p-3">
                       <div className="text-[11px] text-[var(--text-muted)]">LeetCode Total</div>
-                      <div className="font-mono text-lg font-semibold tabular-nums text-[var(--text-primary)] mt-0.5">
-                        {lcStats.total}
-                      </div>
+                      <div className="font-mono text-base font-semibold tabular-nums mt-0.5">{lcStats.total}</div>
                     </div>
-                    <div className="rounded-lg bg-[var(--bg-canvas)] border border-[var(--border)] p-3">
-                      <div className="text-[11px] text-[var(--text-muted)]">Easy / Med / Hard</div>
-                      <div className="font-mono text-sm font-semibold tabular-nums text-[var(--success)] mt-1.5">
+                    <div className="p-3">
+                      <div className="text-[11px] text-[var(--text-muted)]">E / M / H</div>
+                      <div className="font-mono text-xs font-semibold tabular-nums text-[var(--success)] mt-1">
                         {lcStats.easy} / {lcStats.medium} / {lcStats.hard}
                       </div>
                     </div>
@@ -339,15 +437,15 @@ export default function DsaQueuePage() {
                 )}
                 {ghStats && (
                   <>
-                    <div className="rounded-lg bg-[var(--bg-canvas)] border border-[var(--border)] p-3">
+                    <div className="p-3">
                       <div className="text-[11px] text-[var(--text-muted)]">GitHub Repos</div>
-                      <div className="font-mono text-lg font-semibold tabular-nums text-[var(--text-primary)] mt-0.5">
+                      <div className="font-mono text-base font-semibold tabular-nums mt-0.5">
                         {ghStats.publicRepos}
                       </div>
                     </div>
-                    <div className="rounded-lg bg-[var(--bg-canvas)] border border-[var(--border)] p-3">
+                    <div className="p-3">
                       <div className="text-[11px] text-[var(--text-muted)]">Recent Pushes</div>
-                      <div className="font-mono text-lg font-semibold tabular-nums text-[var(--accent-secondary)] mt-0.5">
+                      <div className="font-mono text-base font-semibold tabular-nums text-[var(--accent-secondary)] mt-0.5">
                         {ghStats.recentPushEvents}
                       </div>
                     </div>
@@ -355,37 +453,35 @@ export default function DsaQueuePage() {
                 )}
               </div>
             )}
-          </Card>
+          </div>
         </section>
 
         {/* Due for SM-2 Revision */}
-        <Card className="p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+        <section className="space-y-3 pb-6 border-b border-[var(--border)]">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
               <Brain className="w-4 h-4 text-[var(--warning)]" />
-              <CardTitle>Due for Revision ({dueReviews.length})</CardTitle>
-            </div>
-            <Badge variant="neutral">SM-2 Spaced Repetition</Badge>
+              Due for Revision ({dueReviews.length})
+            </h2>
+            <span className="text-xs text-[var(--text-muted)]">SM-2 Spaced Repetition</span>
           </div>
 
           {loading ? (
             <div className="space-y-2">
-              <Skeleton className="h-12 w-full" />
-              <Skeleton className="h-12 w-full" />
+              <Skeleton className="h-11 w-full" />
+              <Skeleton className="h-11 w-full" />
             </div>
           ) : dueReviews.length === 0 ? (
-            <EmptyState
-              icon={CheckCircle2}
-              title="Revision queue clear"
-              description="You are caught up on every hint-assisted problem. Flag 'Used Hint' when logging a problem below to schedule automatic follow-up reviews."
-            />
+            <div className="flex items-center gap-2.5 px-4 py-3 rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)]/40 text-xs text-[var(--text-secondary)]">
+              <CheckCircle2 className="w-4 h-4 text-[var(--success)] shrink-0" />
+              <span>
+                All caught up — no problems due right now. Flag <strong className="text-[var(--text-primary)]">Hint (SM-2)</strong> when logging a problem to schedule follow-up reviews.
+              </span>
+            </div>
           ) : (
-            <div className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)]">
+            <div className="divide-y divide-[var(--border)] border border-[var(--border)] rounded-lg bg-[var(--bg-secondary)]/50">
               {dueReviews.map(p => (
-                <div
-                  key={p.id}
-                  className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
+                <div key={p.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2 min-w-0">
                     <span className="text-sm font-medium text-[var(--text-primary)]">{p.title}</span>
                     <Badge variant={difficultyBadge(p.difficulty)}>{p.difficulty}</Badge>
@@ -409,20 +505,16 @@ export default function DsaQueuePage() {
               ))}
             </div>
           )}
-        </Card>
+        </section>
 
-        {/* Log New Problem */}
-        <Card className="p-5 space-y-4">
-          <CardHeader>
-            <div>
-              <CardTitle>Log Solved Problem</CardTitle>
-              <CardDescription>Record solutions and optionally queue them into SM-2 spaced repetition</CardDescription>
-            </div>
-          </CardHeader>
-
-          <form onSubmit={addProblem} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
+        {/* Inline Problem Logger + Solved Data Table */}
+        <section className="space-y-5">
+          <form
+            onSubmit={addProblem}
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end p-4 rounded-xl border border-[var(--border)] bg-[var(--bg-secondary)]/40"
+          >
             <div className="lg:col-span-4">
-              <FieldLabel htmlFor="dsa-title">Problem Title *</FieldLabel>
+              <FieldLabel htmlFor="dsa-title">Log Problem *</FieldLabel>
               <Input
                 id="dsa-title"
                 required
@@ -475,109 +567,109 @@ export default function DsaQueuePage() {
                   onChange={e => setUsedHint(e.target.checked)}
                   className="accent-[var(--accent)]"
                 />
-                <span className="truncate">Hint (SM-2)</span>
+                <span className="truncate">Hint</span>
               </label>
               <Button type="submit" loading={submitting}>
                 <Plus className="w-3.5 h-3.5" /> Log
               </Button>
             </div>
           </form>
-        </Card>
 
-        {/* Problem Log Table */}
-        <Card className="p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <CardTitle>Problem Log ({filteredProblems.length})</CardTitle>
-              <CardDescription>Filter by difficulty, topic, or search by name</CardDescription>
-            </div>
+          <div className="space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                Problem Archive ({filteredProblems.length})
+              </h2>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative w-48">
-                <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <Input
-                  value={search}
-                  onChange={e => setSearch(e.target.value)}
-                  placeholder="Search problems..."
-                  className="pl-8"
-                />
-              </div>
-              <div className="w-32">
-                <Select
-                  aria-label="Filter difficulty"
-                  value={diffFilter}
-                  onChange={e => setDiffFilter(e.target.value as 'ALL' | 'easy' | 'medium' | 'hard')}
-                >
-                  <option value="ALL">All levels</option>
-                  <option value="easy">Easy</option>
-                  <option value="medium">Medium</option>
-                  <option value="hard">Hard</option>
-                </Select>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative w-48">
+                  <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Input
+                    value={search}
+                    onChange={e => setSearch(e.target.value)}
+                    placeholder="Search problems..."
+                    className="pl-8"
+                  />
+                </div>
+                <div className="w-32">
+                  <Select
+                    aria-label="Filter difficulty"
+                    value={diffFilter}
+                    onChange={e => setDiffFilter(e.target.value as 'ALL' | 'easy' | 'medium' | 'hard')}
+                  >
+                    <option value="ALL">All levels</option>
+                    <option value="easy">Easy</option>
+                    <option value="medium">Medium</option>
+                    <option value="hard">Hard</option>
+                  </Select>
+                </div>
               </div>
             </div>
-          </div>
 
-          {loading ? (
-            <div className="space-y-2">
-              {[0, 1, 2, 3].map(i => (
-                <Skeleton key={i} className="h-11 w-full" />
-              ))}
-            </div>
-          ) : filteredProblems.length === 0 ? (
-            <EmptyState
-              icon={Terminal}
-              title="No logged problems match"
-              description={
-                problems.length === 0
-                  ? 'Log your first solved problem above to start tracking topics and spaced repetition.'
-                  : 'Try clearing your search or topic filters.'
-              }
-            />
-          ) : (
-            <Table>
-              <TableHeader>
-                <tr>
-                  <TableHead>Problem</TableHead>
-                  <TableHead>Topic</TableHead>
-                  <TableHead>Difficulty</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Next Review</TableHead>
-                </tr>
-              </TableHeader>
-              <TableBody>
-                {filteredProblems.map(p => (
-                  <TableRow key={p.id}>
-                    <TableCell className="font-medium">
-                      <span>{p.title}</span>
-                      <span className="ml-2 font-mono text-[11px] uppercase text-[var(--text-muted)]">
-                        {p.platform}
-                      </span>
-                    </TableCell>
-                    <TableCell className="text-xs text-[var(--text-secondary)]">{p.topic}</TableCell>
-                    <TableCell>
-                      <Badge variant={difficultyBadge(p.difficulty)}>{p.difficulty}</Badge>
-                    </TableCell>
-                    <TableCell>
-                      {p.used_hint ? (
-                        <Badge variant="warning">SM-2 active</Badge>
-                      ) : (
-                        <Badge variant="success">Solved clean</Badge>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right font-mono text-xs tabular-nums text-[var(--text-muted)]">
-                      {p.next_review_at
-                        ? new Date(p.next_review_at).toLocaleDateString('en-US', {
-                            month: 'short',
-                            day: 'numeric'
-                          })
-                        : '—'}
-                    </TableCell>
-                  </TableRow>
+            {loading ? (
+              <div className="space-y-2">
+                {[0, 1, 2, 3].map(i => (
+                  <Skeleton key={i} className="h-10 w-full" />
                 ))}
-              </TableBody>
-            </Table>
-          )}
-        </Card>
+              </div>
+            ) : !loadError && filteredProblems.length === 0 ? (
+              <EmptyState
+                icon={Terminal}
+                title="No logged problems match"
+                description={
+                  problems.length === 0
+                    ? 'Log your first solved problem above to start tracking topics and spaced repetition.'
+                    : 'Clear your search or topic filters.'
+                }
+              />
+            ) : (
+              <div className="border border-[var(--border)] rounded-xl overflow-hidden bg-[var(--bg-secondary)]/30">
+                <Table>
+                  <TableHeader>
+                    <tr>
+                      <TableHead>Problem</TableHead>
+                      <TableHead>Topic</TableHead>
+                      <TableHead>Difficulty</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead className="text-right">Next Review</TableHead>
+                    </tr>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredProblems.map(p => (
+                      <TableRow key={p.id}>
+                        <TableCell className="font-medium">
+                          <span>{p.title}</span>
+                          <span className="ml-2 font-mono text-[11px] uppercase text-[var(--text-muted)]">
+                            {p.platform}
+                          </span>
+                        </TableCell>
+                        <TableCell className="text-xs text-[var(--text-secondary)]">{p.topic}</TableCell>
+                        <TableCell>
+                          <Badge variant={difficultyBadge(p.difficulty)}>{p.difficulty}</Badge>
+                        </TableCell>
+                        <TableCell>
+                          {p.used_hint ? (
+                            <Badge variant="warning">SM-2 active</Badge>
+                          ) : (
+                            <Badge variant="success">Solved clean</Badge>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs tabular-nums text-[var(--text-muted)]">
+                          {p.next_review_at
+                            ? new Date(p.next_review_at).toLocaleDateString('en-US', {
+                                month: 'short',
+                                day: 'numeric'
+                              })
+                            : '—'}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </div>
+        </section>
       </main>
     </div>
   );

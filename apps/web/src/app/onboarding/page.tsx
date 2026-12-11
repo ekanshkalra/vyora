@@ -4,9 +4,9 @@ import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { useTheme } from '@/components/ThemeProvider';
+import { useProfile } from '@/components/ProfileProvider';
 import { useToast } from '@/components/ui/Toast';
 import { Button } from '@/components/ui/Button';
-import { Card } from '@/components/ui/Card';
 import { FieldLabel, Input, Select } from '@/components/ui/Input';
 import { Badge } from '@/components/ui/Badge';
 import type { TargetTrack } from '@/types/database';
@@ -25,6 +25,7 @@ export default function OnboardingPage() {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
   const { theme, toggleTheme } = useTheme();
+  const { session, refreshProfile } = useProfile();
   const { toast } = useToast();
 
   const [fullName, setFullName] = useState('');
@@ -44,9 +45,16 @@ export default function OnboardingPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) {
-      router.push('/');
+
+    let userId = session?.user?.id;
+    if (!userId) {
+      const { data: { session: fresh } } = await supabase.auth.getSession();
+      userId = fresh?.user?.id;
+    }
+
+    if (!userId) {
+      setSaving(false);
+      router.replace('/');
       return;
     }
 
@@ -59,11 +67,11 @@ export default function OnboardingPage() {
         current_year: currentYear,
         grad_year: gradYear,
         target_track: targetTrack,
-        daily_minutes: dailyMinutes,
+        daily_minutes: Math.min(600, Math.max(30, Number(dailyMinutes) || 150)),
         known_skills: knownSkills,
         onboarding_completed: true
       })
-      .eq('id', user.id);
+      .eq('id', userId);
 
     if (error) {
       setSaving(false);
@@ -71,7 +79,6 @@ export default function OnboardingPage() {
       return;
     }
 
-    // Auto-skip roadmap nodes matching already-known skills
     if (knownSkills.length > 0) {
       const { data: nodes } = await supabase
         .from('roadmap_nodes')
@@ -81,7 +88,7 @@ export default function OnboardingPage() {
       if (nodes && nodes.length > 0) {
         await supabase.from('user_roadmap_progress').upsert(
           nodes.map((n: { id: string; roadmap_id: string }) => ({
-            user_id: user.id,
+            user_id: userId,
             roadmap_id: n.roadmap_id,
             node_id: n.id,
             status: 'skipped'
@@ -91,6 +98,7 @@ export default function OnboardingPage() {
       }
     }
 
+    await refreshProfile(true);
     toast({ title: 'Workspace initialized', tone: 'success' });
     router.push('/dashboard');
     router.refresh();
@@ -112,19 +120,19 @@ export default function OnboardingPage() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-3xl w-full mx-auto px-4 sm:px-6 py-10">
-        <Card elevated className="p-6 sm:p-8 space-y-6 vyora-enter">
-          <div className="space-y-2 pb-5 border-b border-[var(--border)]">
-            <Badge variant="accent">Adaptive Onboarding</Badge>
-            <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
-              Configure your roadmap in 60 seconds
-            </h1>
-            <p className="text-sm text-[var(--text-secondary)]">
-              Topics you already know are automatically marked as skipped so you start directly on your next milestone.
-            </p>
-          </div>
+      <main className="flex-1 max-w-3xl w-full mx-auto px-4 sm:px-6 py-10 space-y-8 vyora-enter">
+        <div className="space-y-2 pb-6 border-b border-[var(--border)]">
+          <Badge variant="accent">Adaptive Onboarding</Badge>
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+            Configure your workspace in 60 seconds
+          </h1>
+          <p className="text-sm text-[var(--text-secondary)]">
+            Topics you already know are automatically marked as skipped so your roadmap starts on your next milestone.
+          </p>
+        </div>
 
-          <form onSubmit={handleSubmit} className="space-y-6">
+        <form onSubmit={handleSubmit} className="divide-y divide-[var(--border)]">
+          <section className="pb-6 space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <FieldLabel htmlFor="onb-name">Full Name *</FieldLabel>
@@ -164,6 +172,7 @@ export default function OnboardingPage() {
                   <option value={2}>2nd Year</option>
                   <option value={3}>3rd Year</option>
                   <option value={4}>4th Year</option>
+                  <option value={5}>5th Year</option>
                 </Select>
               </div>
               <div>
@@ -204,54 +213,54 @@ export default function OnboardingPage() {
                 <option value="datascience">Data Science &amp; Analytics</option>
               </Select>
             </div>
+          </section>
 
-            <div className="space-y-2.5">
-              <div>
-                <div className="text-xs font-medium text-[var(--text-secondary)]">
-                  Already Completed (Auto-Skip on Roadmap)
-                </div>
-                <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                  Select foundations you have already mastered.
-                </p>
+          <section className="py-6 space-y-3">
+            <div>
+              <div className="text-sm font-medium text-[var(--text-primary)]">
+                Already Completed (Auto-Skip on Roadmap)
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {KNOWN_SKILL_OPTIONS.map(sk => {
-                  const active = knownSkills.includes(sk.tag);
-                  return (
-                    <button
-                      key={sk.tag}
-                      type="button"
-                      onClick={() => toggleSkill(sk.tag)}
-                      className={`vyora-press flex items-center gap-2.5 text-left px-3 py-2.5 rounded-lg text-xs font-medium border transition-colors ${
+              <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                Select foundations you have already mastered.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {KNOWN_SKILL_OPTIONS.map(sk => {
+                const active = knownSkills.includes(sk.tag);
+                return (
+                  <button
+                    key={sk.tag}
+                    type="button"
+                    onClick={() => toggleSkill(sk.tag)}
+                    className={`vyora-press flex items-center gap-2.5 text-left px-3 py-2.5 rounded-lg text-xs font-medium border transition-colors ${
+                      active
+                        ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--text-primary)]'
+                        : 'bg-[var(--bg-secondary)] border-[var(--border)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <span
+                      className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
                         active
-                          ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--text-primary)]'
-                          : 'bg-[var(--bg-canvas)] border-[var(--border)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                          ? 'bg-[var(--accent)] border-[var(--accent)] text-white'
+                          : 'border-[var(--border-strong)] text-[var(--text-muted)]'
                       }`}
                     >
-                      <span
-                        className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
-                          active
-                            ? 'bg-[var(--accent)] border-[var(--accent)] text-white'
-                            : 'border-[var(--border-strong)] text-[var(--text-muted)]'
-                        }`}
-                      >
-                        {active ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
-                      </span>
-                      <span>{sk.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
+                      {active ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                    </span>
+                    <span>{sk.label}</span>
+                  </button>
+                );
+              })}
             </div>
+          </section>
 
-            <div className="pt-2 flex justify-end">
-              <Button type="submit" size="lg" loading={saving} className="w-full sm:w-auto">
-                {saving ? 'Building workspace...' : 'Launch Workspace'}
-                <ArrowRight className="w-4 h-4" />
-              </Button>
-            </div>
-          </form>
-        </Card>
+          <div className="pt-6 flex justify-end">
+            <Button type="submit" size="lg" loading={saving} className="w-full sm:w-auto">
+              {saving ? 'Building workspace...' : 'Launch Workspace'}
+              <ArrowRight className="w-4 h-4" />
+            </Button>
+          </div>
+        </form>
       </main>
     </div>
   );

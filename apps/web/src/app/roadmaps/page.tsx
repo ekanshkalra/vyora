@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
+import { useProfile } from '@/components/ProfileProvider';
 import { Navbar } from '@/components/Navbar';
 import { PageHeader } from '@/components/ui/PageHeader';
-import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { Input, Select } from '@/components/ui/Input';
@@ -12,6 +13,7 @@ import { ProgressBar } from '@/components/ui/ProgressBar';
 import { SegmentedTabs } from '@/components/ui/Tabs';
 import { Dropdown } from '@/components/ui/Dropdown';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { useToast } from '@/components/ui/Toast';
 import type { Roadmap, RoadmapNode, NodeStatus, ResourceItem } from '@/types/database';
@@ -20,7 +22,6 @@ import {
   CheckCircle2,
   Circle,
   FastForward,
-  Clock,
   Search,
   ArrowUpRight,
   ChevronDown,
@@ -38,10 +39,15 @@ const STATUS_META: Record<
 };
 
 export default function RoadmapsPage() {
+  const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
+  const { session, authChecked } = useProfile();
   const { toast } = useToast();
 
-  const [loading, setLoading] = useState(true);
+  const [loadingList, setLoadingList] = useState(true);
+  const [loadingNodes, setLoadingNodes] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   const [roadmaps, setRoadmaps] = useState<Roadmap[]>([]);
   const [selectedId, setSelectedId] = useState<string>('');
   const [nodes, setNodes] = useState<RoadmapNode[]>([]);
@@ -53,13 +59,25 @@ export default function RoadmapsPage() {
   const [search, setSearch] = useState('');
 
   useEffect(() => {
-    let active = true;
-    async function load() {
-      const [{ data: rms }, { data: resList }] = await Promise.all([
+    if (authChecked && !session?.user) {
+      router.replace('/');
+    }
+  }, [authChecked, router, session?.user]);
+
+  const loadCatalog = useCallback(async () => {
+    setLoadingList(true);
+    setLoadError(null);
+    try {
+      const [{ data: rms, error: rmErr }, { data: resList, error: resErr }] = await Promise.all([
         supabase.from('roadmaps').select('*').order('is_official', { ascending: false }),
         supabase.from('resources').select('id, slug, title, url, resource_type').not('slug', 'is', null)
       ]);
-      if (!active) return;
+
+      if (rmErr || resErr) {
+        setLoadError((rmErr || resErr)?.message || 'Failed to load roadmaps.');
+        setLoadingList(false);
+        return;
+      }
 
       const rMap: Record<string, ResourceItem> = {};
       ((resList || []) as ResourceItem[]).forEach(r => {
@@ -67,42 +85,52 @@ export default function RoadmapsPage() {
       });
       setResourceBySlug(rMap);
 
-      if (rms && rms.length > 0) {
-        setRoadmaps(rms as Roadmap[]);
-        setSelectedId(rms[0].id);
+      const list = (rms || []) as Roadmap[];
+      setRoadmaps(list);
+      if (list.length > 0) {
+        setSelectedId(prev => prev || list[0].id);
       } else {
-        setLoading(false);
+        setLoadingNodes(false);
       }
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Network error loading roadmaps.');
+    } finally {
+      setLoadingList(false);
     }
-    load();
-    return () => {
-      active = false;
-    };
   }, [supabase]);
 
   useEffect(() => {
-    if (!selectedId) return;
-    let active = true;
+    loadCatalog();
+  }, [loadCatalog]);
 
-    async function loadNodes() {
-      setLoading(true);
-      const { data: { user } } = await supabase.auth.getUser();
-      const [{ data: ns }, { data: prog }] = await Promise.all([
+  const loadNodes = useCallback(async () => {
+    if (!selectedId) return;
+    setLoadingNodes(true);
+    setLoadError(null);
+    const userId = session?.user?.id;
+
+    try {
+      const [{ data: ns, error: nodesErr }, { data: prog, error: progErr }] = await Promise.all([
         supabase
           .from('roadmap_nodes')
           .select('*')
           .eq('roadmap_id', selectedId)
           .order('month_index')
           .order('sort_order'),
-        user
+        userId
           ? supabase
               .from('user_roadmap_progress')
               .select('node_id, status')
-              .eq('user_id', user.id)
+              .eq('user_id', userId)
               .eq('roadmap_id', selectedId)
-          : Promise.resolve({ data: [] })
+          : Promise.resolve({ data: [], error: null })
       ]);
-      if (!active) return;
+
+      if (nodesErr || progErr) {
+        setLoadError((nodesErr || progErr)?.message || 'Failed to load roadmap milestones.');
+        setLoadingNodes(false);
+        return;
+      }
 
       setNodes((ns || []) as RoadmapNode[]);
       const map: Record<string, NodeStatus> = {};
@@ -111,22 +139,27 @@ export default function RoadmapsPage() {
       });
       setStatusMap(map);
       setPhaseFilter('ALL');
-      setLoading(false);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Network error loading milestones.');
+    } finally {
+      setLoadingNodes(false);
     }
+  }, [selectedId, session?.user?.id, supabase]);
 
-    loadNodes();
-    return () => {
-      active = false;
-    };
-  }, [selectedId, supabase]);
+  useEffect(() => {
+    if (selectedId) {
+      loadNodes();
+    }
+  }, [loadNodes, selectedId]);
 
   async function setNodeStatus(node: RoadmapNode, next: NodeStatus) {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return;
-    setStatusMap(prev => ({ ...prev, [node.id]: next }));
+    const userId = session?.user?.id;
+    if (!userId) return;
+    const prev = statusMap[node.id] || 'not_started';
+    setStatusMap(curr => ({ ...curr, [node.id]: next }));
     const { error } = await supabase.from('user_roadmap_progress').upsert(
       {
-        user_id: user.id,
+        user_id: userId,
         roadmap_id: node.roadmap_id,
         node_id: node.id,
         status: next,
@@ -135,6 +168,7 @@ export default function RoadmapsPage() {
       { onConflict: 'user_id,node_id' }
     );
     if (error) {
+      setStatusMap(curr => ({ ...curr, [node.id]: prev }));
       toast({ title: 'Could not update milestone', description: error.message, tone: 'error' });
     }
   }
@@ -147,50 +181,56 @@ export default function RoadmapsPage() {
 
   async function forkSelectedRoadmap() {
     const current = roadmaps.find(r => r.id === selectedId);
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!current || !user) return;
+    const userId = session?.user?.id;
+    if (!current || !userId) return;
     setForking(true);
-    const slug = `${current.slug}-fork-${Date.now().toString(36)}`;
-    const { data: forked, error } = await supabase
-      .from('roadmaps')
-      .insert({
-        owner_id: user.id,
-        parent_roadmap_id: current.id,
-        slug,
-        title: `${current.title} (My Fork)`,
-        description: current.description,
-        track: current.track,
-        is_official: false,
-        is_public: true
-      })
-      .select()
-      .single();
+    try {
+      const slug = `${current.slug}-fork-${Date.now().toString(36)}`;
+      const { data: forked, error } = await supabase
+        .from('roadmaps')
+        .insert({
+          owner_id: userId,
+          parent_roadmap_id: current.id,
+          slug,
+          title: `${current.title} (My Fork)`,
+          description: current.description,
+          track: current.track,
+          is_official: false,
+          is_public: true
+        })
+        .select()
+        .single();
 
-    if (error) {
-      toast({ title: 'Fork failed', description: error.message, tone: 'error' });
+      if (error) {
+        toast({ title: 'Fork failed', description: error.message, tone: 'error' });
+        return;
+      }
+
+      if (forked && nodes.length > 0) {
+        const { error: nodesInsertErr } = await supabase.from('roadmap_nodes').insert(
+          nodes.map(n => ({
+            roadmap_id: forked.id,
+            month_index: n.month_index,
+            phase: n.phase,
+            title: n.title,
+            description: n.description,
+            skill_tag: n.skill_tag,
+            est_hours: n.est_hours,
+            sort_order: n.sort_order,
+            linked_resource_slugs: n.linked_resource_slugs
+          }))
+        );
+        if (nodesInsertErr) {
+          toast({ title: 'Fork created, milestones failed', description: nodesInsertErr.message, tone: 'error' });
+          return;
+        }
+        setRoadmaps(prev => [forked as Roadmap, ...prev]);
+        setSelectedId(forked.id);
+        toast({ title: 'Roadmap forked to your account', tone: 'success' });
+      }
+    } finally {
       setForking(false);
-      return;
     }
-
-    if (forked && nodes.length > 0) {
-      await supabase.from('roadmap_nodes').insert(
-        nodes.map(n => ({
-          roadmap_id: forked.id,
-          month_index: n.month_index,
-          phase: n.phase,
-          title: n.title,
-          description: n.description,
-          skill_tag: n.skill_tag,
-          est_hours: n.est_hours,
-          sort_order: n.sort_order,
-          linked_resource_slugs: n.linked_resource_slugs
-        }))
-      );
-      setRoadmaps(prev => [forked as Roadmap, ...prev]);
-      setSelectedId(forked.id);
-      toast({ title: 'Roadmap forked to your account', tone: 'success' });
-    }
-    setForking(false);
   }
 
   const phases = useMemo(() => Array.from(new Set(nodes.map(n => n.phase))), [nodes]);
@@ -227,6 +267,7 @@ export default function RoadmapsPage() {
   }, [visibleNodes]);
 
   const selectedRoadmap = roadmaps.find(r => r.id === selectedId);
+  const isLoading = loadingList || loadingNodes;
 
   return (
     <div className="vyora-shell-page min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
@@ -234,11 +275,11 @@ export default function RoadmapsPage() {
 
       <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6 vyora-enter">
         <PageHeader
-          eyebrow="Curriculum Journey"
+          eyebrow="Curriculum Timeline"
           title="Dynamic & Forkable Roadmaps"
           description={
             selectedRoadmap?.description ||
-            'Check off milestones, skip mastered foundations, or fork a community track to customize your pace.'
+            'Check off milestones, skip mastered foundations, or fork any community track to customize your pace.'
           }
           actions={
             <>
@@ -264,35 +305,46 @@ export default function RoadmapsPage() {
           }
         />
 
-        {/* Progress Overview */}
-        <Card className="p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="text-xs font-medium text-[var(--text-secondary)]">Overall Track Progress</div>
-              <div className="flex items-baseline gap-2.5">
-                <span className="font-mono text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
-                  {pct}%
-                </span>
-                <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
-                  {completedCount} of {nodes.length} milestones complete
-                </span>
+        {loadError && (
+          <ErrorBanner
+            title="Could not load roadmap data"
+            message={loadError}
+            onRetry={() => {
+              if (roadmaps.length === 0) loadCatalog();
+              else loadNodes();
+            }}
+          />
+        )}
+
+        {/* Compact Progress Strip */}
+        <section className="space-y-3 pb-4 border-b border-[var(--border)]">
+          <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border)] border border-[var(--border)] rounded-xl bg-[var(--bg-secondary)]/60">
+            <div className="p-3.5">
+              <div className="text-xs text-[var(--text-muted)]">Completion</div>
+              <div className="font-mono text-xl font-semibold tabular-nums mt-0.5">{pct}%</div>
+            </div>
+            <div className="p-3.5">
+              <div className="text-xs text-[var(--text-muted)]">Completed</div>
+              <div className="font-mono text-xl font-semibold tabular-nums text-[var(--success)] mt-0.5">
+                {completedCount - skippedCount}
+                <span className="text-xs font-normal text-[var(--text-muted)]"> / {nodes.length}</span>
               </div>
             </div>
-
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <Badge variant="success">{completedCount - skippedCount} completed</Badge>
-              <Badge variant="accent">{inProgressCount} in progress</Badge>
-              <Badge variant="info">{skippedCount} skipped</Badge>
-              <Badge variant="neutral">
-                <Clock className="w-3 h-3" /> {remainingHours.toFixed(0)}h remaining
-              </Badge>
+            <div className="p-3.5">
+              <div className="text-xs text-[var(--text-muted)]">In Progress / Skipped</div>
+              <div className="font-mono text-xl font-semibold tabular-nums mt-0.5">
+                {inProgressCount} <span className="text-sm font-normal text-[var(--text-muted)]">· {skippedCount} skip</span>
+              </div>
+            </div>
+            <div className="p-3.5">
+              <div className="text-xs text-[var(--text-muted)]">Est. Remaining</div>
+              <div className="font-mono text-xl font-semibold tabular-nums mt-0.5">{remainingHours.toFixed(0)}h</div>
             </div>
           </div>
+          <ProgressBar value={pct} tone="accent" height="sm" />
+        </section>
 
-          <ProgressBar value={pct} tone="accent" height="md" />
-        </Card>
-
-        {/* Filter Controls */}
+        {/* Filter Bar */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <SegmentedTabs
             value={phaseFilter}
@@ -312,23 +364,23 @@ export default function RoadmapsPage() {
             <Input
               value={search}
               onChange={e => setSearch(e.target.value)}
-              placeholder="Filter topics..."
+              placeholder="Filter milestones..."
               className="pl-8"
             />
           </div>
         </div>
 
-        {/* Chronological Timeline */}
-        {loading ? (
+        {/* Editorial Vertical Timeline */}
+        {isLoading ? (
           <div className="space-y-4">
             {[0, 1, 2].map(i => (
-              <Card key={i} className="p-5 space-y-3">
+              <div key={i} className="space-y-2 border-l border-[var(--border)] pl-6 ml-2">
                 <Skeleton className="h-4 w-40" />
-                <Skeleton className="h-20 w-full" />
-              </Card>
+                <Skeleton className="h-16 w-full" />
+              </div>
             ))}
           </div>
-        ) : groupedByMonth.length === 0 ? (
+        ) : !loadError && groupedByMonth.length === 0 ? (
           <EmptyState
             icon={MapIcon}
             title="No milestones match this filter"
@@ -348,47 +400,60 @@ export default function RoadmapsPage() {
             }
           />
         ) : (
-          <div className="space-y-6">
+          <div className="relative border-l border-[var(--border)] ml-2.5 pl-6 sm:pl-8 space-y-10 pt-2">
             {groupedByMonth.map(([monthIndex, monthNodes]) => {
               const monthDone = monthNodes.filter(
                 n => statusMap[n.id] === 'completed' || statusMap[n.id] === 'skipped'
               ).length;
               const monthHours = monthNodes.reduce((s, n) => s + Number(n.est_hours || 0), 0);
               const monthPhase = monthNodes[0]?.phase;
+              const monthAllDone = monthDone === monthNodes.length && monthNodes.length > 0;
 
               return (
-                <section key={monthIndex} className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                <section key={monthIndex} className="relative space-y-3">
+                  {/* Timeline Rail Anchor */}
+                  <span
+                    aria-hidden="true"
+                    className={`absolute -left-[31px] sm:-left-[39px] top-1 w-3 h-3 rounded-full border-2 ${
+                      monthAllDone
+                        ? 'bg-[var(--success)] border-[var(--bg-canvas)]'
+                        : monthDone > 0
+                          ? 'bg-[var(--accent)] border-[var(--bg-canvas)]'
+                          : 'bg-[var(--bg-elevated)] border-[var(--border-strong)]'
+                    }`}
+                  />
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5">
-                      <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border)] text-[var(--text-primary)]">
+                      <span className="font-mono text-xs font-semibold text-[var(--text-primary)]">
                         Month {monthIndex}
                       </span>
+                      <span className="text-xs text-[var(--text-muted)]">·</span>
                       <span className="text-sm font-medium text-[var(--text-secondary)]">{monthPhase}</span>
                     </div>
                     <div className="flex items-center gap-3 font-mono text-xs tabular-nums text-[var(--text-muted)]">
                       <span>
                         {monthDone}/{monthNodes.length} done
                       </span>
-                      <span>{monthHours.toFixed(0)}h est.</span>
+                      <span>{monthHours.toFixed(0)}h</span>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3">
+                  {/* Structured Hairline Milestone Rows (NOT Box Cards) */}
+                  <div className="divide-y divide-[var(--border)] border-y border-[var(--border)] bg-[var(--bg-secondary)]/30 rounded-lg">
                     {monthNodes.map(node => {
                       const st: NodeStatus = statusMap[node.id] || 'not_started';
                       const meta = STATUS_META[st];
                       const isDone = st === 'completed' || st === 'skipped';
 
                       return (
-                        <Card
+                        <div
                           key={node.id}
-                          elevated={st === 'in_progress'}
-                          interactive
-                          className={`p-4 sm:p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-4 ${
-                            st === 'in_progress' ? 'border-[var(--accent-border)]' : ''
+                          className={`px-3.5 sm:px-4 py-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-3 transition-colors ${
+                            st === 'in_progress' ? 'bg-[var(--accent-soft)]/40' : 'hover:bg-[var(--bg-elevated)]/40'
                           }`}
                         >
-                          <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                          <div className="flex items-start gap-3 min-w-0 flex-1">
                             <button
                               type="button"
                               onClick={() => toggleNode(node)}
@@ -396,20 +461,20 @@ export default function RoadmapsPage() {
                               className="vyora-press mt-0.5 shrink-0 rounded-full focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
                             >
                               {st === 'completed' ? (
-                                <CheckCircle2 className="w-5 h-5 text-[var(--success)]" />
+                                <CheckCircle2 className="w-4.5 h-4.5 text-[var(--success)]" />
                               ) : st === 'skipped' ? (
-                                <FastForward className="w-5 h-5 text-[var(--accent-secondary)]" />
+                                <FastForward className="w-4.5 h-4.5 text-[var(--accent-secondary)]" />
                               ) : st === 'in_progress' ? (
-                                <Circle className="w-5 h-5 text-[var(--accent)] fill-[var(--accent-soft)]" />
+                                <Circle className="w-4.5 h-4.5 text-[var(--accent)] fill-[var(--accent-soft)]" />
                               ) : (
-                                <Circle className="w-5 h-5 text-[var(--text-muted)] hover:text-[var(--text-primary)]" />
+                                <Circle className="w-4.5 h-4.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]" />
                               )}
                             </button>
 
-                            <div className="min-w-0 flex-1 space-y-1.5">
+                            <div className="min-w-0 flex-1 space-y-1">
                               <div className="flex flex-wrap items-center gap-2">
                                 <h3
-                                  className={`text-sm font-semibold ${
+                                  className={`text-sm font-medium ${
                                     isDone ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text-primary)]'
                                   }`}
                                 >
@@ -423,7 +488,7 @@ export default function RoadmapsPage() {
                               </p>
 
                               {node.linked_resource_slugs && node.linked_resource_slugs.length > 0 && (
-                                <div className="flex flex-wrap items-center gap-1.5 pt-1.5">
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1">
                                   {node.linked_resource_slugs.map(slug => {
                                     const res = resourceBySlug[slug];
                                     if (!res) return null;
@@ -433,10 +498,10 @@ export default function RoadmapsPage() {
                                         href={res.url}
                                         target="_blank"
                                         rel="noopener noreferrer"
-                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border)] hover:border-[var(--border-strong)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                                        className="inline-flex items-center gap-1 text-xs text-[var(--accent)] hover:underline"
                                       >
                                         <span>{res.title}</span>
-                                        <ArrowUpRight className="w-3 h-3 text-[var(--text-muted)]" />
+                                        <ArrowUpRight className="w-3 h-3" />
                                       </a>
                                     );
                                   })}
@@ -445,7 +510,7 @@ export default function RoadmapsPage() {
                             </div>
                           </div>
 
-                          <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0 pl-8 sm:pl-0">
+                          <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pl-7 sm:pl-0">
                             <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
                               {node.est_hours}h
                             </span>
@@ -485,7 +550,7 @@ export default function RoadmapsPage() {
                               )}
                             </Dropdown>
                           </div>
-                        </Card>
+                        </div>
                       );
                     })}
                   </div>

@@ -14,23 +14,41 @@ function texEsc(input: string): string {
     .replace(/\}/g, '\\}');
 }
 
+function texUrl(raw: string): string {
+  return String(raw || '').trim().replace(/[%#{}]/g, '');
+}
+
 export function generateAtsLatex(
   profile: Profile,
   projects: PortfolioProject[],
   dsaSolvedCount: number,
   completedSkills: string[]
 ): string {
-  const skillsLine = completedSkills.length > 0
-    ? completedSkills.map(texEsc).join(', ')
-    : 'C++, Python, Data Structures \\& Algorithms, SQL, Git/GitHub';
+  const skillsLine =
+    completedSkills.length > 0
+      ? completedSkills.map(s => texEsc(s.replace(/_/g, ' '))).join(', ')
+      : 'C++, Python, Data Structures \\& Algorithms, SQL, Git/GitHub';
 
-  const projectBlocks = projects.map(p => `
+  const projectBlocks = projects
+    .map(p => {
+      const safeRepo = p.repo_url ? texUrl(p.repo_url) : '';
+      return `
 \\textbf{${texEsc(p.title)}} \\hfill \\textit{${texEsc(p.window_label || '2026--2027')}} \\\\
-\\textit{Tech Stack: ${texEsc((p.tech_stack || []).join(', '))}} ${p.repo_url ? `\\hfill \\href{${p.repo_url}}{GitHub}` : ''}
+\\textit{Tech Stack: ${texEsc((p.tech_stack || []).join(', '))}} ${safeRepo ? `\\hfill \\href{${safeRepo}}{GitHub}` : ''}
 \\begin{itemize}
   \\item ${texEsc(p.impact_summary || 'Engineered and documented end-to-end solution with clean architecture.')}
 \\end{itemize}
-`).join('\n');
+`;
+    })
+    .join('\n');
+
+  const headerParts = [
+    texEsc(profile.college || 'B.Tech CS / AI\\&ML'),
+    profile.github_username
+      ? `\\href{https://github.com/${texUrl(profile.github_username)}}{github.com/${texEsc(profile.github_username)}}`
+      : null,
+    profile.handle ? `VYORA: /u/${texEsc(profile.handle)}` : null
+  ].filter(Boolean);
 
   return `\\documentclass[letterpaper,11pt]{article}
 \\usepackage[margin=0.6in]{geometry}
@@ -43,9 +61,7 @@ export function generateAtsLatex(
 
 \\begin{center}
   {\\LARGE \\textbf{${texEsc(profile.full_name || profile.handle)}}} \\\\[4pt]
-  ${texEsc(profile.college || 'B.Tech CS / AI\\&ML')} $\\cdot$
-  \\href{https://github.com/${texEsc(profile.github_username || '')}}{GitHub} $\\cdot$
-  VYORA Proof-of-Work: /u/${texEsc(profile.handle)}
+  ${headerParts.join(' $\\cdot$ ')}
 \\end{center}
 
 \\section*{Education}

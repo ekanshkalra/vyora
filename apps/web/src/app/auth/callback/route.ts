@@ -1,10 +1,19 @@
 import { NextResponse } from 'next/server';
 import { createServerSupabase } from '@/lib/supabase/server';
 
+function sanitizeNextPath(raw: string | null): string {
+  if (!raw) return '/dashboard';
+  // Allow only relative in-app paths (block protocol-relative //evil.com or external URLs)
+  if (!raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) {
+    return '/dashboard';
+  }
+  return raw;
+}
+
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url);
   const code = searchParams.get('code');
-  const next = searchParams.get('next') ?? '/dashboard';
+  const next = sanitizeNextPath(searchParams.get('next'));
 
   if (code) {
     const supabase = await createServerSupabase();

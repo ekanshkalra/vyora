@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { Geist, Geist_Mono } from 'next/font/google';
 import { ThemeProvider } from '@/components/ThemeProvider';
+import { ProfileProvider } from '@/components/ProfileProvider';
 import { ToastProvider } from '@/components/ui/Toast';
 import './globals.css';
 
@@ -35,7 +36,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       </head>
       <body className="min-h-screen antialiased">
         <ThemeProvider>
-          <ToastProvider>{children}</ToastProvider>
+          <ProfileProvider>
+            <ToastProvider>{children}</ToastProvider>
+          </ProfileProvider>
         </ThemeProvider>
       </body>
     </html>

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { useTheme } from '@/components/ThemeProvider';
+import { useProfile } from '@/components/ProfileProvider';
 import { Dropdown } from '@/components/ui/Dropdown';
 import {
   LayoutDashboard,
@@ -26,7 +27,8 @@ import {
   ChevronDown,
   Menu,
   X,
-  Flame
+  Flame,
+  RotateCcw
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -82,26 +84,27 @@ export function Navbar({ handle, streakDays, pageActions }: NavbarProps) {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
   const { theme, toggleTheme } = useTheme();
+  const {
+    identity,
+    profile,
+    loading: profileLoading,
+    error: profileError,
+    refreshProfile
+  } = useProfile();
 
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
-  const [resolvedHandle, setResolvedHandle] = useState<string | undefined>(handle);
-  const [resolvedStreak, setResolvedStreak] = useState<number>(streakDays ?? 0);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => {
-    setResolvedHandle(handle);
-  }, [handle]);
-
-  useEffect(() => {
-    if (typeof streakDays === 'number') {
-      setResolvedStreak(streakDays);
-    }
-  }, [streakDays]);
+  const resolvedHandle = handle ?? profile?.handle;
+  const resolvedStreak = streakDays ?? profile?.streak_days ?? 0;
+  const displayPrimary = resolvedHandle
+    ? `@${resolvedHandle}`
+    : identity?.displayName || 'Account';
 
   useEffect(() => {
     setMobileOpen(false);
@@ -116,31 +119,6 @@ export function Navbar({ handle, streakDays, pageActions }: NavbarProps) {
       // Ignore storage access errors
     }
   }, []);
-
-  useEffect(() => {
-    if (handle !== undefined && streakDays !== undefined) return;
-    let active = true;
-
-    async function loadIdentity() {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!active || !session?.user) return;
-      const { data } = await supabase
-        .from('profiles')
-        .select('handle, streak_days')
-        .eq('id', session.user.id)
-        .single();
-      if (!active || !data) return;
-      if (handle === undefined && data.handle) setResolvedHandle(data.handle);
-      if (streakDays === undefined && typeof data.streak_days === 'number') {
-        setResolvedStreak(data.streak_days);
-      }
-    }
-
-    loadIdentity();
-    return () => {
-      active = false;
-    };
-  }, [handle, streakDays, supabase]);
 
   const toggleCollapsed = useCallback(() => {
     setCollapsed(prev => {
@@ -290,7 +268,6 @@ export function Navbar({ handle, streakDays, pageActions }: NavbarProps) {
         }`}
       >
         <div className="flex flex-col min-h-0 flex-1">
-          {/* Brand Header */}
           <div
             className={`h-14 border-b border-[var(--border)] flex items-center shrink-0 ${
               collapsed ? 'justify-center px-2' : 'justify-between px-4'
@@ -318,7 +295,6 @@ export function Navbar({ handle, streakDays, pageActions }: NavbarProps) {
             </button>
           </div>
 
-          {/* Grouped Navigation */}
           <nav aria-label="Primary Navigation" className="flex-1 overflow-y-auto py-4 px-2.5 space-y-5">
             {NAV_GROUPS.map(group => (
               <div key={group.title} className="space-y-1">
@@ -364,7 +340,7 @@ export function Navbar({ handle, streakDays, pageActions }: NavbarProps) {
           </nav>
         </div>
 
-        {/* Sidebar Footer: Theme + Profile Menu */}
+        {/* Sidebar Footer */}
         <div className="border-t border-[var(--border)] p-2.5 space-y-1.5 shrink-0">
           <button
             type="button"
@@ -393,17 +369,30 @@ export function Navbar({ handle, streakDays, pageActions }: NavbarProps) {
               className="flex items-center gap-2 min-w-0 hover:opacity-85 transition-opacity"
             >
               <div className="w-6 h-6 rounded-md bg-[var(--accent-soft)] border border-[var(--accent-border)] flex items-center justify-center text-[11px] font-semibold text-[var(--accent)] shrink-0">
-                {resolvedHandle ? resolvedHandle.slice(0, 1).toUpperCase() : <User className="w-3.5 h-3.5" />}
+                {displayPrimary.replace(/^@/, '').slice(0, 1).toUpperCase()}
               </div>
               {!collapsed && (
                 <div className="min-w-0 leading-tight">
                   <div className="text-xs font-medium text-[var(--text-primary)] truncate">
-                    {resolvedHandle ? `@${resolvedHandle}` : 'Account'}
+                    {displayPrimary}
                   </div>
-                  <div className="flex items-center gap-1 text-[11px] font-mono tabular-nums text-[var(--text-muted)]">
-                    <Flame className="w-3 h-3 text-[var(--warning)]" />
-                    {resolvedStreak}d streak
-                  </div>
+                  {profileError ? (
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.preventDefault();
+                        refreshProfile(true);
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] text-[var(--error)] hover:underline"
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" /> Retry profile
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-1 text-[11px] font-mono tabular-nums text-[var(--text-muted)]">
+                      <Flame className="w-3 h-3 text-[var(--warning)]" />
+                      {profileLoading && !profile ? '—' : `${resolvedStreak}d streak`}
+                    </div>
+                  )}
                 </div>
               )}
             </Link>
@@ -424,7 +413,6 @@ export function Navbar({ handle, streakDays, pageActions }: NavbarProps) {
       {/* Top Navigation Bar */}
       <header className="sticky top-0 z-20 border-b border-[var(--border)] bg-[var(--bg-canvas)] print:hidden">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-3">
-          {/* Left: Mobile Drawer Trigger + Breadcrumbs */}
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
@@ -459,7 +447,6 @@ export function Navbar({ handle, streakDays, pageActions }: NavbarProps) {
             </nav>
           </div>
 
-          {/* Right: Page Actions, Command Palette, Streak & Profile Dropdown */}
           <div className="flex items-center gap-2 shrink-0">
             {pageActions}
 

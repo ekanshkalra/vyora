@@ -1,20 +1,20 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
+import { useProfile } from '@/components/ProfileProvider';
 import { Navbar } from '@/components/Navbar';
 import { PageHeader } from '@/components/ui/PageHeader';
-import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { ProgressBar } from '@/components/ui/ProgressBar';
 import { SegmentedTabs } from '@/components/ui/Tabs';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { useToast } from '@/components/ui/Toast';
-import type { Profile } from '@/types/database';
 import {
   ResponsiveContainer,
   BarChart,
@@ -116,11 +116,21 @@ export default function DashboardPage() {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
   const { toast } = useToast();
+  const {
+    session,
+    identity,
+    profile,
+    authChecked,
+    loading: profileLoading,
+    error: profileError,
+    refreshProfile,
+    patchProfile
+  } = useProfile();
 
-  const [loading, setLoading] = useState(true);
-  const [profile, setProfile] = useState<Profile | null>(null);
+  const [dataLoading, setDataLoading] = useState(true);
+  const [dataError, setDataError] = useState<string | null>(null);
   const [completedNodes, setCompletedNodes] = useState(0);
-  const [totalNodes, setTotalNodes] = useState(14);
+  const [totalNodes, setTotalNodes] = useState(0);
   const [dsaCount, setDsaCount] = useState(0);
   const [resProg, setResProg] = useState<ResourceProgressRow[]>([]);
   const [history, setHistory] = useState<ResourceHistoryRow[]>([]);
@@ -129,50 +139,62 @@ export default function DashboardPage() {
   const [trackFilter, setTrackFilter] = useState<TrackFilter>('all');
   const [copiedKey, setCopiedKey] = useState(false);
 
-  // Focus Sprint Timer
+  // Focus Sprint Timer with completion latch (fixes BUG-01 duplicate writes)
   const [presetMins, setPresetMins] = useState<number>(25);
   const [secondsLeft, setSecondsLeft] = useState<number>(25 * 60);
   const [timerRunning, setTimerRunning] = useState(false);
+  const [savingSprint, setSavingSprint] = useState(false);
+  const sprintCompletionLatchRef = useRef(false);
 
   useEffect(() => {
-    let active = true;
+    if (authChecked && !session?.user) {
+      router.replace('/');
+    }
+  }, [authChecked, router, session?.user]);
 
-    async function loadDashboard() {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!active) return;
+  useEffect(() => {
+    if (profile && !profile.onboarding_completed) {
+      router.replace('/onboarding');
+    }
+  }, [profile, router]);
 
-      if (!session?.user) {
-        router.replace('/');
-        return;
-      }
+  const loadDashboardData = useCallback(async () => {
+    const userId = session?.user?.id;
+    if (!userId) return;
 
-      const userId = session.user.id;
-      const fourteenDaysAgo = new Date();
-      fourteenDaysAgo.setHours(0, 0, 0, 0);
-      fourteenDaysAgo.setDate(fourteenDaysAgo.getDate() - 13);
+    setDataLoading(true);
+    setDataError(null);
 
+    const fourteenDaysAgo = new Date();
+    fourteenDaysAgo.setHours(0, 0, 0, 0);
+    fourteenDaysAgo.setDate(fourteenDaysAgo.getDate() - 13);
+
+    try {
       const [
-        { data: prof },
-        { count: roadmapCompletedCount },
-        { count: officialNodesCount },
-        { data: resourceProgress },
-        { data: resourceHistory },
-        { count: dsaSolvedCount },
-        { data: studySessions }
+        userProgressRes,
+        officialRoadmapRes,
+        resourceProgressRes,
+        resourceHistoryRes,
+        dsaSolvedRes,
+        studySessionsRes
       ] = await Promise.all([
-        supabase.from('profiles').select('*').eq('id', userId).single(),
         supabase
           .from('user_roadmap_progress')
-          .select('id', { count: 'exact', head: true })
-          .eq('user_id', userId)
-          .in('status', ['completed', 'skipped']),
-        supabase.from('roadmap_nodes').select('id', { count: 'exact', head: true }),
+          .select('roadmap_id, node_id, status')
+          .eq('user_id', userId),
+        supabase
+          .from('roadmaps')
+          .select('id')
+          .eq('is_official', true)
+          .order('created_at', { ascending: true })
+          .limit(1)
+          .maybeSingle(),
         supabase
           .from('user_resource_progress')
           .select('progress_pct, visits_count, resume_note, last_opened_at, resources(id, title, url, resource_type)')
           .eq('user_id', userId)
           .order('last_opened_at', { ascending: false })
-          .limit(8),
+          .limit(16),
         supabase
           .from('resource_history')
           .select('action, progress_pct, source, created_at, resources(title, url)')
@@ -187,37 +209,76 @@ export default function DashboardPage() {
           .gte('logged_at', fourteenDaysAgo.toISOString())
       ]);
 
-      if (!active) return;
+      const firstErr =
+        userProgressRes.error ||
+        officialRoadmapRes.error ||
+        resourceProgressRes.error ||
+        resourceHistoryRes.error ||
+        dsaSolvedRes.error ||
+        studySessionsRes.error;
 
-      const typedProfile = (prof as Profile | null) ?? null;
-      if (typedProfile && !typedProfile.onboarding_completed) {
-        router.replace('/onboarding');
+      if (firstErr) {
+        setDataError(firstErr.message || 'Failed to load dashboard telemetry.');
+        setDataLoading(false);
         return;
       }
 
-      setProfile(typedProfile);
-      setCompletedNodes(roadmapCompletedCount || 0);
-      if (officialNodesCount && officialNodesCount > 0) {
-        setTotalNodes(Math.max(14, Math.min(officialNodesCount, 14)));
+      // Resolve active roadmap ID accurately (BUG-02 fix: never hardcode Math.max(14, Math.min(x, 14)))
+      const progressRows = (userProgressRes.data || []) as {
+        roadmap_id: string;
+        node_id: string;
+        status: string;
+      }[];
+      const activeRoadmapId =
+        progressRows[0]?.roadmap_id || officialRoadmapRes.data?.id || null;
+
+      let activeTotal = 0;
+      let activeCompleted = 0;
+
+      if (activeRoadmapId) {
+        const { count: roadmapNodesCount, error: nodesCountErr } = await supabase
+          .from('roadmap_nodes')
+          .select('id', { count: 'exact', head: true })
+          .eq('roadmap_id', activeRoadmapId);
+
+        if (nodesCountErr) {
+          setDataError(nodesCountErr.message);
+          setDataLoading(false);
+          return;
+        }
+
+        activeTotal = roadmapNodesCount || 0;
+        activeCompleted = progressRows.filter(
+          r => r.roadmap_id === activeRoadmapId && (r.status === 'completed' || r.status === 'skipped')
+        ).length;
       }
-      setResProg((resourceProgress || []) as ResourceProgressRow[]);
-      setHistory((resourceHistory || []) as ResourceHistoryRow[]);
-      setDsaCount(dsaSolvedCount || 0);
-      setSessions((studySessions || []) as StudySessionRow[]);
-      setLoading(false);
+
+      setTotalNodes(activeTotal);
+      setCompletedNodes(activeCompleted);
+      setResProg((resourceProgressRes.data || []) as ResourceProgressRow[]);
+      setHistory((resourceHistoryRes.data || []) as ResourceHistoryRow[]);
+      setDsaCount(dsaSolvedRes.count || 0);
+      setSessions((studySessionsRes.data || []) as StudySessionRow[]);
+    } catch (err) {
+      setDataError(err instanceof Error ? err.message : 'Network error loading dashboard.');
+    } finally {
+      setDataLoading(false);
     }
+  }, [session?.user?.id, supabase]);
 
-    loadDashboard();
-    return () => {
-      active = false;
-    };
-  }, [router, supabase]);
+  useEffect(() => {
+    if (session?.user?.id) {
+      loadDashboardData();
+    }
+  }, [loadDashboardData, session?.user?.id]);
 
+  // Timer tick — sets completion latch exactly once when hitting 0
   useEffect(() => {
     if (!timerRunning) return;
     const id = window.setInterval(() => {
       setSecondsLeft(prev => {
         if (prev <= 1) {
+          sprintCompletionLatchRef.current = true;
           window.clearInterval(id);
           setTimerRunning(false);
           return 0;
@@ -228,39 +289,74 @@ export default function DashboardPage() {
     return () => window.clearInterval(id);
   }, [timerRunning]);
 
+  const logStudyMinutes = useCallback(
+    async (minutesToLog: number) => {
+      const userId = session?.user?.id;
+      if (!userId || minutesToLog < 1) return;
+
+      setSavingSprint(true);
+      const now = new Date();
+      const nowIso = now.toISOString();
+      const todayKey = toLocalDateKey(now);
+
+      try {
+        const { error: insertErr } = await supabase.from('study_sessions').insert({
+          user_id: userId,
+          track_label: 'Focus Sprint',
+          duration_minutes: minutesToLog,
+          logged_at: nowIso
+        });
+
+        if (insertErr) {
+          toast({ title: 'Could not log focus session', description: insertErr.message, tone: 'error' });
+          return;
+        }
+
+        const currentMinutes = profile?.total_study_minutes || 0;
+        const nextTotal = currentMinutes + minutesToLog;
+
+        const { error: profErr } = await supabase
+          .from('profiles')
+          .update({
+            total_study_minutes: nextTotal,
+            last_active_date: todayKey
+          })
+          .eq('id', userId);
+
+        if (profErr) {
+          toast({
+            title: 'Session saved, profile update failed',
+            description: profErr.message,
+            tone: 'error'
+          });
+        } else {
+          patchProfile(prev => ({
+            ...prev,
+            total_study_minutes: nextTotal,
+            last_active_date: todayKey
+          }));
+          toast({
+            title: `${minutesToLog}m focus session logged`,
+            description: 'Added to your Study Cadence and total focus time.',
+            tone: 'success'
+          });
+        }
+
+        setSessions(prev => [...prev, { duration_minutes: minutesToLog, logged_at: nowIso }]);
+      } finally {
+        setSavingSprint(false);
+      }
+    },
+    [patchProfile, profile?.total_study_minutes, session?.user?.id, supabase, toast]
+  );
+
+  // Trigger DB write strictly once when sprintCompletionLatchRef is latched
   useEffect(() => {
-    if (secondsLeft !== 0 || timerRunning || !profile) return;
-    let active = true;
-
-    async function persistSprint() {
-      if (!profile) return;
-      const nowIso = new Date().toISOString();
-      const { error } = await supabase.from('study_sessions').insert({
-        user_id: profile.id,
-        track_label: 'Focus Sprint',
-        duration_minutes: presetMins,
-        logged_at: nowIso
-      });
-      if (!active || error) return;
-
-      const nextTotal = (profile.total_study_minutes || 0) + presetMins;
-      await supabase.from('profiles').update({ total_study_minutes: nextTotal }).eq('id', profile.id);
-      if (!active) return;
-
-      setProfile(prev => (prev ? { ...prev, total_study_minutes: nextTotal } : prev));
-      setSessions(prev => [...prev, { duration_minutes: presetMins, logged_at: nowIso }]);
-      toast({
-        title: `${presetMins}m focus session logged`,
-        description: 'Added to your Study Cadence and total focus hours.',
-        tone: 'success'
-      });
+    if (secondsLeft === 0 && !timerRunning && sprintCompletionLatchRef.current) {
+      sprintCompletionLatchRef.current = false;
+      logStudyMinutes(presetMins);
     }
-
-    persistSprint();
-    return () => {
-      active = false;
-    };
-  }, [presetMins, profile, secondsLeft, supabase, timerRunning, toast]);
+  }, [logStudyMinutes, presetMins, secondsLeft, timerRunning]);
 
   async function copyExtensionKey() {
     if (!profile?.extension_api_key) return;
@@ -275,18 +371,20 @@ export default function DashboardPage() {
   }
 
   function selectPreset(mins: number) {
+    sprintCompletionLatchRef.current = false;
     setTimerRunning(false);
     setPresetMins(mins);
     setSecondsLeft(mins * 60);
   }
 
   function resetTimer() {
+    sprintCompletionLatchRef.current = false;
     setTimerRunning(false);
     setSecondsLeft(presetMins * 60);
   }
 
   const totalStudyHrs = ((profile?.total_study_minutes || 0) / 60).toFixed(1);
-  const milestonePct = Math.min(100, Math.round((completedNodes / totalNodes) * 100));
+  const milestonePct = totalNodes > 0 ? Math.min(100, Math.round((completedNodes / totalNodes) * 100)) : 0;
   const dsaPct = Math.min(100, Math.round((dsaCount / 185) * 100));
 
   const { cadenceData, cadenceTotalHrs, minutesByDate } = useMemo(() => {
@@ -355,7 +453,7 @@ export default function DashboardPage() {
   }, [minutesByDate, profile?.last_active_date]);
 
   const readinessBreakdown = useMemo(() => {
-    const roadmapScore = Math.min(100, Math.round((completedNodes / totalNodes) * 100));
+    const roadmapScore = totalNodes > 0 ? Math.min(100, Math.round((completedNodes / totalNodes) * 100)) : 0;
     const dsaScore = Math.min(100, Math.round((dsaCount / 185) * 100));
     const consistencyScore = Math.min(100, Math.round((Number(totalStudyHrs) / 30) * 100));
     const overall = Math.min(100, Math.round(roadmapScore * 0.4 + dsaScore * 0.4 + consistencyScore * 0.2));
@@ -371,110 +469,123 @@ export default function DashboardPage() {
   const inProgressCount = resProg.filter(r => r.progress_pct > 0 && r.progress_pct < 100).length;
   const completedTrackCount = resProg.filter(r => r.progress_pct >= 100).length;
 
+  const welcomeName = profile?.full_name || profile?.handle || identity?.displayName || 'Workspace';
+
   return (
     <div className="vyora-shell-page min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <Navbar handle={profile?.handle} streakDays={profile?.streak_days} />
+      <Navbar />
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6 vyora-enter">
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8 vyora-enter">
         <PageHeader
           eyebrow={
-            loading
-              ? undefined
-              : `${profile?.college || 'VYORA Workspace'} · Year ${profile?.current_year || 1} · ${profile?.branch || 'Engineering'}`
+            profile
+              ? `${profile.college || 'VYORA Workspace'} · Year ${profile.current_year || 1} · ${profile.branch || 'Engineering'}`
+              : 'Workspace Overview'
           }
-          title={loading ? 'Loading overview...' : `Welcome back, ${profile?.full_name || profile?.handle}`}
-          description="Monitor your 12-month roadmap completion, DSA revision pace, resource progress, and weekly study rhythm."
+          title={profileLoading && !identity ? 'Loading overview...' : `Welcome back, ${welcomeName}`}
+          description="Monitor your active roadmap milestones, DSA revision pace, resource progress, and weekly study rhythm."
           actions={
-            !loading && (
-              <>
-                {profile?.handle && (
-                  <Link href={`/u/${profile.handle}`}>
-                    <Button type="button" variant="secondary">
-                      Public Profile
-                      <ArrowUpRight className="w-3.5 h-3.5" />
-                    </Button>
-                  </Link>
-                )}
-                <Link href="/roadmaps">
-                  <Button type="button">
-                    Continue Roadmap
+            <>
+              {profile?.handle && (
+                <Link href={`/u/${profile.handle}`}>
+                  <Button type="button" variant="secondary">
+                    Public Profile
                     <ArrowUpRight className="w-3.5 h-3.5" />
                   </Button>
                 </Link>
-              </>
-            )
+              )}
+              <Link href="/roadmaps">
+                <Button type="button">
+                  Open Roadmap
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </Button>
+              </Link>
+            </>
           }
         />
 
-        {/* Primary KPI Row */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <Link href="/roadmaps" className="block">
-            <Card interactive className="p-5 h-full flex flex-col justify-between gap-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-[var(--text-secondary)]">Roadmap Milestones</span>
-                <ArrowUpRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+        {profileError && (
+          <ErrorBanner
+            title="Profile failed to load"
+            message={profileError}
+            onRetry={() => refreshProfile(true)}
+          />
+        )}
+
+        {dataError && (
+          <ErrorBanner
+            title="Dashboard metrics could not be loaded"
+            message={dataError}
+            onRetry={loadDashboardData}
+          />
+        )}
+
+        {/* Compact Hairline-Separated Metric Strip (NOT 4 Equal Cards) */}
+        <section
+          aria-label="Key progress statistics"
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border)] border border-[var(--border)] rounded-xl bg-[var(--bg-secondary)]/60 overflow-hidden"
+        >
+          <Link href="/roadmaps" className="p-4 sm:p-5 hover:bg-[var(--bg-elevated)]/60 transition-colors flex flex-col justify-between gap-2.5">
+            <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
+              <span>Roadmap Milestones</span>
+              <ArrowUpRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+            </div>
+            {dataLoading ? (
+              <Skeleton className="h-7 w-20" />
+            ) : (
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="font-mono text-2xl font-semibold tabular-nums">
+                  {completedNodes}
+                  <span className="text-sm font-normal text-[var(--text-muted)]"> / {totalNodes}</span>
+                </span>
+                <span className="font-mono text-xs tabular-nums text-[var(--success)]">{milestonePct}%</span>
               </div>
-              {loading ? (
-                <Skeleton className="h-8 w-20" />
-              ) : (
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="font-mono text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
-                    {completedNodes}
-                    <span className="text-sm font-normal text-[var(--text-muted)]"> / {totalNodes}</span>
-                  </span>
-                  <Badge variant="success">{milestonePct}%</Badge>
-                </div>
-              )}
-              <ProgressBar value={loading ? 0 : milestonePct} tone="success" height="xs" />
-            </Card>
+            )}
+            <ProgressBar value={dataLoading ? 0 : milestonePct} tone="success" height="xs" />
           </Link>
 
-          <Link href="/dsa" className="block">
-            <Card interactive className="p-5 h-full flex flex-col justify-between gap-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-[var(--text-secondary)]">DSA Problems Solved</span>
-                <ArrowUpRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+          <Link href="/dsa" className="p-4 sm:p-5 hover:bg-[var(--bg-elevated)]/60 transition-colors flex flex-col justify-between gap-2.5">
+            <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
+              <span>DSA Solved</span>
+              <ArrowUpRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+            </div>
+            {dataLoading ? (
+              <Skeleton className="h-7 w-20" />
+            ) : (
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="font-mono text-2xl font-semibold tabular-nums">
+                  {dsaCount}
+                  <span className="text-sm font-normal text-[var(--text-muted)]"> / 185</span>
+                </span>
+                <span className="font-mono text-xs tabular-nums text-[var(--accent)]">{dsaPct}%</span>
               </div>
-              {loading ? (
-                <Skeleton className="h-8 w-20" />
-              ) : (
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="font-mono text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
-                    {dsaCount}
-                    <span className="text-sm font-normal text-[var(--text-muted)]"> / 185</span>
-                  </span>
-                  <Badge variant="accent">{dsaPct}%</Badge>
-                </div>
-              )}
-              <ProgressBar value={loading ? 0 : dsaPct} tone="accent" height="xs" />
-            </Card>
+            )}
+            <ProgressBar value={dataLoading ? 0 : dsaPct} tone="accent" height="xs" />
           </Link>
 
-          <Card className="p-5 flex flex-col justify-between gap-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[var(--text-secondary)]">Focus Time Logged</span>
+          <div className="p-4 sm:p-5 flex flex-col justify-between gap-2.5">
+            <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
+              <span>Focus Time</span>
               <Badge variant="warning">
                 <Flame className="w-3 h-3" /> {profile?.streak_days || 0}d streak
               </Badge>
             </div>
-            {loading ? (
-              <Skeleton className="h-8 w-20" />
+            {profileLoading && !profile ? (
+              <Skeleton className="h-7 w-20" />
             ) : (
-              <div className="font-mono text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
-                {totalStudyHrs}h
-              </div>
+              <div className="font-mono text-2xl font-semibold tabular-nums">{totalStudyHrs}h</div>
             )}
             <div className="text-xs text-[var(--text-muted)]">
-              Daily goal: <span className="font-mono tabular-nums">{profile?.daily_minutes || 150}m</span>
+              Goal: <span className="font-mono tabular-nums">{profile?.daily_minutes || 150}m/day</span>
             </div>
-          </Card>
+          </div>
 
-          <Card className="p-5 flex flex-col justify-between gap-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[var(--text-secondary)]">Extension Sync</span>
+          <div className="p-4 sm:p-5 flex flex-col justify-between gap-2.5">
+            <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
+              <span>Extension Sync</span>
               <Badge variant="success">Ready</Badge>
             </div>
-            {loading ? (
+            {profileLoading && !profile ? (
               <Skeleton className="h-6 w-full" />
             ) : (
               <div className="font-mono text-xs tabular-nums text-[var(--text-secondary)] truncate">
@@ -482,87 +593,180 @@ export default function DashboardPage() {
               </div>
             )}
             <div className="flex items-center justify-between gap-2">
-              <Button
+              <button
                 type="button"
-                variant="secondary"
-                size="sm"
                 onClick={copyExtensionKey}
-                disabled={loading || !profile?.extension_api_key}
+                disabled={!profile?.extension_api_key}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)] hover:text-[var(--accent)] disabled:opacity-50"
               >
-                {copiedKey ? <Check className="w-3.5 h-3.5 text-[var(--success)]" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedKey ? <Check className="w-3.5 h-3.5 text-[var(--success)]" /> : <Copy className="w-3.5 h-3.5 text-[var(--text-muted)]" />}
                 {copiedKey ? 'Copied' : 'Copy key'}
-              </Button>
+              </button>
               <Link href="/settings" className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]">
-                Manage
+                Settings
               </Link>
             </div>
-          </Card>
+          </div>
         </section>
 
-        {/* Analytics Row: Study Cadence (7 cols) + Weekly Activity & Readiness (5 cols) */}
-        <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <Card className="lg:col-span-7 p-5 flex flex-col justify-between gap-4">
-            <CardHeader>
-              <div>
-                <CardTitle>Study Cadence</CardTitle>
-                <CardDescription>Daily focus hours logged over the last 14 days</CardDescription>
-              </div>
-              <div className="text-right">
-                <div className="font-mono text-sm font-semibold tabular-nums text-[var(--text-primary)]">
-                  {loading ? '—' : `${cadenceTotalHrs}h`}
-                </div>
-                <div className="text-[11px] text-[var(--text-muted)]">14-day total</div>
-              </div>
-            </CardHeader>
-
-            {loading ? (
-              <Skeleton className="h-52 w-full" />
-            ) : Number(cadenceTotalHrs) === 0 ? (
-              <EmptyState
-                icon={Timer}
-                title="No focus sessions in the last 14 days"
-                description="Run a Focus Sprint below to start building your daily study cadence chart."
-              />
-            ) : (
-              <div className="h-52 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={cadenceData} margin={{ top: 8, right: 4, left: -24, bottom: 0 }}>
-                    <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
-                    <XAxis
-                      dataKey="axisLabel"
-                      tickLine={false}
-                      axisLine={false}
-                      tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                    />
-                    <YAxis
-                      tickLine={false}
-                      axisLine={false}
-                      tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                      tickFormatter={(v: number) => `${v}h`}
-                    />
-                    <RechartsTooltip content={<CadenceTooltip />} cursor={{ fill: 'var(--bg-elevated)' }} />
-                    <Bar dataKey="hours" fill="var(--accent)" radius={[4, 4, 0, 0]} maxBarSize={24} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            )}
-          </Card>
-
-          <Card className="lg:col-span-5 p-5 flex flex-col justify-between gap-5">
-            <div>
-              <CardHeader>
+        {/* Main Editorial Split Layout: Left Primary Workspace (8 cols) | Right Sidebar Rail (4 cols) */}
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-0">
+          {/* Left Primary Column */}
+          <div className="lg:col-span-8 lg:pr-8 lg:border-r lg:border-[var(--border)] space-y-8">
+            {/* Study Cadence Chart */}
+            <div className="space-y-4">
+              <div className="flex items-end justify-between gap-4">
                 <div>
-                  <CardTitle>Weekly Activity</CardTitle>
-                  <CardDescription>Mon–Sun consistency check-ins</CardDescription>
+                  <h2 className="text-sm font-semibold text-[var(--text-primary)]">Study Cadence</h2>
+                  <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                    Daily focus hours logged over the past 14 days
+                  </p>
                 </div>
-                <span className="font-mono text-xs tabular-nums text-[var(--text-secondary)]">
-                  {loading ? '—' : `${activeDaysCount}/7 active`}
-                </span>
-              </CardHeader>
+                <div className="text-right">
+                  <span className="font-mono text-base font-semibold tabular-nums text-[var(--text-primary)]">
+                    {dataLoading ? '—' : `${cadenceTotalHrs}h`}
+                  </span>
+                  <span className="block text-[11px] text-[var(--text-muted)]">14-day total</span>
+                </div>
+              </div>
 
-              <div className="grid grid-cols-7 gap-1.5 mt-4">
+              {dataLoading ? (
+                <Skeleton className="h-52 w-full" />
+              ) : Number(cadenceTotalHrs) === 0 ? (
+                <EmptyState
+                  icon={Timer}
+                  title="No focus sessions logged in the last 14 days"
+                  description="Start a Focus Sprint on the right to begin recording your study cadence."
+                />
+              ) : (
+                <div className="h-52 w-full pt-2">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={cadenceData} margin={{ top: 8, right: 4, left: -24, bottom: 0 }}>
+                      <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
+                      <XAxis
+                        dataKey="axisLabel"
+                        tickLine={false}
+                        axisLine={false}
+                        tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
+                      />
+                      <YAxis
+                        tickLine={false}
+                        axisLine={false}
+                        tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
+                        tickFormatter={(v: number) => `${v}h`}
+                      />
+                      <RechartsTooltip content={<CadenceTooltip />} cursor={{ fill: 'var(--bg-elevated)' }} />
+                      <Bar dataKey="hours" fill="var(--accent)" radius={[3, 3, 0, 0]} maxBarSize={22} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </div>
+
+            {/* Active Learning Tracks — Structured List (NOT Card Grid) */}
+            <div className="pt-6 border-t border-[var(--border)] space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <h2 className="text-sm font-semibold text-[var(--text-primary)]">Active Learning Tracks</h2>
+                  <Link
+                    href="/library"
+                    className="inline-flex items-center gap-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >
+                    Library <ArrowUpRight className="w-3 h-3" />
+                  </Link>
+                </div>
+
+                <SegmentedTabs
+                  value={trackFilter}
+                  onChange={setTrackFilter}
+                  options={[
+                    { value: 'all', label: 'All', count: resProg.length },
+                    { value: 'in_progress', label: 'In Progress', count: inProgressCount },
+                    { value: 'completed', label: 'Done', count: completedTrackCount }
+                  ]}
+                />
+              </div>
+
+              {dataLoading ? (
+                <div className="space-y-2.5">
+                  {[0, 1, 2].map(i => (
+                    <Skeleton key={i} className="h-14 w-full" />
+                  ))}
+                </div>
+              ) : filteredTracks.length === 0 ? (
+                <EmptyState
+                  icon={BookmarkPlus}
+                  title="No tracks in this view"
+                  description={
+                    resProg.length === 0
+                      ? 'Open a resource in Library to see live progress tracking here.'
+                      : 'Switch filter tabs or open another track in Library.'
+                  }
+                  action={
+                    <Link href="/library">
+                      <Button type="button" variant="secondary" size="sm">
+                        Open Library <ArrowUpRight className="w-3.5 h-3.5" />
+                      </Button>
+                    </Link>
+                  }
+                />
+              ) : (
+                <div className="divide-y divide-[var(--border)] border-y border-[var(--border)]">
+                  {filteredTracks.slice(0, 6).map((row, idx) => {
+                    const res = unwrapResource(row.resources);
+                    return (
+                      <a
+                        key={res?.id || idx}
+                        href={res?.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="group py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[var(--bg-secondary)]/50 px-2 -mx-2 rounded-lg transition-colors"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <Badge variant="neutral">{res?.resource_type || 'track'}</Badge>
+                            <span className="text-sm font-medium text-[var(--text-primary)] group-hover:text-[var(--accent)] transition-colors truncate">
+                              {res?.title}
+                            </span>
+                          </div>
+                          <div className="text-xs text-[var(--text-muted)] truncate">
+                            {row.resume_note || `${row.visits_count} opens logged`}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-3 sm:w-52 shrink-0">
+                          <ProgressBar
+                            value={row.progress_pct}
+                            tone={row.progress_pct >= 100 ? 'success' : 'accent'}
+                            height="xs"
+                          />
+                          <span className="font-mono text-xs tabular-nums text-[var(--text-secondary)] w-9 text-right">
+                            {row.progress_pct}%
+                          </span>
+                          <ArrowUpRight className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--text-primary)] shrink-0" />
+                        </div>
+                      </a>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right Secondary Column */}
+          <div className="lg:col-span-4 lg:pl-8 space-y-8">
+            {/* Weekly Activity + Readiness */}
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">This Week</h2>
+                <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
+                  {dataLoading ? '—' : `${activeDaysCount}/7 active`}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-7 gap-1.5">
                 {weekDays.map(day => (
-                  <div key={day.key} className="text-center space-y-1.5">
+                  <div key={day.key} className="text-center space-y-1">
                     <div className="text-[11px] text-[var(--text-muted)]">{day.label}</div>
                     <div
                       className={`h-8 rounded-lg flex items-center justify-center font-mono text-xs tabular-nums border transition-colors ${
@@ -570,7 +774,7 @@ export default function DashboardPage() {
                           ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent)] font-semibold'
                           : day.isToday
                             ? 'bg-[var(--bg-elevated)] border-[var(--border-strong)] text-[var(--text-primary)] font-medium'
-                            : 'bg-[var(--bg-canvas)] border-[var(--border)] text-[var(--text-muted)]'
+                            : 'bg-[var(--bg-secondary)] border-[var(--border)] text-[var(--text-muted)]'
                       }`}
                     >
                       {day.dateNum}
@@ -578,145 +782,49 @@ export default function DashboardPage() {
                   </div>
                 ))}
               </div>
-            </div>
 
-            <div className="pt-4 border-t border-[var(--border)] space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-[var(--text-primary)]">Internship Readiness</span>
-                <span className="font-mono text-xs font-semibold tabular-nums text-[var(--accent)]">
-                  {loading ? '—' : `${readinessBreakdown.overall}%`}
-                </span>
-              </div>
-
-              <div className="space-y-2.5 text-xs">
+              <div className="pt-4 border-t border-[var(--border)] space-y-2.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-[var(--text-primary)]">Internship Readiness</span>
+                  <span className="font-mono font-semibold tabular-nums text-[var(--accent)]">
+                    {dataLoading ? '—' : `${readinessBreakdown.overall}%`}
+                  </span>
+                </div>
                 <div className="space-y-1">
                   <div className="flex justify-between text-[var(--text-secondary)]">
-                    <span>Roadmap Execution</span>
+                    <span>Roadmap</span>
                     <span className="font-mono tabular-nums">{readinessBreakdown.roadmapScore}%</span>
                   </div>
-                  <ProgressBar value={loading ? 0 : readinessBreakdown.roadmapScore} tone="success" height="xs" />
+                  <ProgressBar value={dataLoading ? 0 : readinessBreakdown.roadmapScore} tone="success" height="xs" />
                 </div>
                 <div className="space-y-1">
                   <div className="flex justify-between text-[var(--text-secondary)]">
-                    <span>DSA Target (185)</span>
+                    <span>DSA (185 target)</span>
                     <span className="font-mono tabular-nums">{readinessBreakdown.dsaScore}%</span>
                   </div>
-                  <ProgressBar value={loading ? 0 : readinessBreakdown.dsaScore} tone="accent" height="xs" />
+                  <ProgressBar value={dataLoading ? 0 : readinessBreakdown.dsaScore} tone="accent" height="xs" />
                 </div>
                 <div className="space-y-1">
                   <div className="flex justify-between text-[var(--text-secondary)]">
-                    <span>Focus Volume (30h baseline)</span>
+                    <span>Focus Volume</span>
                     <span className="font-mono tabular-nums">{readinessBreakdown.consistencyScore}%</span>
                   </div>
-                  <ProgressBar value={loading ? 0 : readinessBreakdown.consistencyScore} tone="info" height="xs" />
+                  <ProgressBar value={dataLoading ? 0 : readinessBreakdown.consistencyScore} tone="info" height="xs" />
                 </div>
               </div>
             </div>
-          </Card>
-        </section>
 
-        {/* Workspace Row: Active Tracks (7 cols) + Focus Timer & Recent Activity (5 cols) */}
-        <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <Card className="lg:col-span-7 p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <CardTitle>Active Learning Tracks</CardTitle>
-                <CardDescription>Resume playlists, docs, and courses from your library</CardDescription>
-              </div>
-              <SegmentedTabs
-                value={trackFilter}
-                onChange={setTrackFilter}
-                options={[
-                  { value: 'all', label: 'All', count: resProg.length },
-                  { value: 'in_progress', label: 'In Progress', count: inProgressCount },
-                  { value: 'completed', label: 'Done', count: completedTrackCount }
-                ]}
-              />
-            </div>
-
-            {loading ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {[0, 1, 2, 3].map(i => (
-                  <Skeleton key={i} className="h-28 w-full" />
-                ))}
-              </div>
-            ) : filteredTracks.length === 0 ? (
-              <EmptyState
-                icon={BookmarkPlus}
-                title="No tracks in this view"
-                description={
-                  resProg.length === 0
-                    ? 'Open a resource in Library to see live progress tracking here.'
-                    : 'Switch filter tabs or continue learning in your Library.'
-                }
-                action={
-                  <Link href="/library">
-                    <Button type="button" variant="secondary" size="sm">
-                      Open Library <ArrowUpRight className="w-3.5 h-3.5" />
-                    </Button>
-                  </Link>
-                }
-              />
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {filteredTracks.map((row, idx) => {
-                  const res = unwrapResource(row.resources);
-                  return (
-                    <a
-                      key={res?.id || idx}
-                      href={res?.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="vyora-card-elevated vyora-card-interactive p-4 flex flex-col justify-between gap-3"
-                    >
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <Badge variant="neutral">{res?.resource_type || 'track'}</Badge>
-                          <span className="font-mono text-xs tabular-nums text-[var(--text-secondary)]">
-                            {row.progress_pct}%
-                          </span>
-                        </div>
-                        <div className="text-sm font-medium text-[var(--text-primary)] line-clamp-1">
-                          {res?.title}
-                        </div>
-                        <div className="text-xs text-[var(--text-muted)] truncate">
-                          {row.resume_note || `${row.visits_count} opens logged`}
-                        </div>
-                      </div>
-
-                      <div className="space-y-2">
-                        <ProgressBar
-                          value={row.progress_pct}
-                          tone={row.progress_pct >= 100 ? 'success' : 'accent'}
-                          height="xs"
-                        />
-                        <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
-                          <span>Resume resource</span>
-                          <ArrowUpRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                        </div>
-                      </div>
-                    </a>
-                  );
-                })}
-              </div>
-            )}
-          </Card>
-
-          <div className="lg:col-span-5 space-y-4">
-            {/* Focus Sprint Timer */}
-            <Card elevated className="p-5 space-y-4">
+            {/* Focus Sprint Control Strip */}
+            <div className="pt-6 border-t border-[var(--border)] space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <div>
-                  <CardTitle>Focus Sprint</CardTitle>
-                  <CardDescription>Auto-logs completed blocks to study cadence</CardDescription>
-                </div>
-                <div className="inline-flex items-center gap-1 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border)] p-0.5">
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">Focus Sprint</h2>
+                <div className="inline-flex items-center gap-0.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border)] p-0.5">
                   {PRESET_MINUTES.map(mins => (
                     <button
                       key={mins}
                       type="button"
                       onClick={() => selectPreset(mins)}
-                      className={`px-2 py-1 rounded-md font-mono text-[11px] tabular-nums transition-colors ${
+                      className={`px-2 py-0.5 rounded-md font-mono text-[11px] tabular-nums transition-colors ${
                         presetMins === mins
                           ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-strong)]'
                           : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] border border-transparent'
@@ -728,52 +836,57 @@ export default function DashboardPage() {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-4 pt-1">
-                <div className="font-mono text-4xl font-semibold tabular-nums tracking-tight text-[var(--text-primary)]">
+              <div className="p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border)] flex items-center justify-between gap-3">
+                <div className="font-mono text-3xl font-semibold tabular-nums tracking-tight">
                   {formatTimer(secondsLeft)}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5">
                   <Button
                     type="button"
+                    size="sm"
+                    loading={savingSprint}
                     onClick={() => {
-                      if (secondsLeft === 0) setSecondsLeft(presetMins * 60);
+                      if (secondsLeft === 0) {
+                        sprintCompletionLatchRef.current = false;
+                        setSecondsLeft(presetMins * 60);
+                      }
                       setTimerRunning(r => !r);
                     }}
                   >
                     {timerRunning ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                     {timerRunning ? 'Pause' : secondsLeft < presetMins * 60 && secondsLeft > 0 ? 'Resume' : 'Start'}
                   </Button>
-                  <Button type="button" variant="secondary" onClick={resetTimer} aria-label="Reset timer">
+                  <Button type="button" variant="secondary" size="sm" onClick={resetTimer} aria-label="Reset timer">
                     <RotateCcw className="w-3.5 h-3.5" />
                   </Button>
                 </div>
               </div>
-            </Card>
+            </div>
 
-            {/* Recent Activity */}
-            <Card className="p-5 space-y-3">
+            {/* Chronological Activity Feed */}
+            <div className="pt-6 border-t border-[var(--border)] space-y-3">
               <div className="flex items-center justify-between">
-                <CardTitle>Recent Activity</CardTitle>
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">Recent Activity</h2>
                 <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
-                  {loading ? '—' : `${history.length} events`}
+                  {dataLoading ? '—' : `${history.length} events`}
                 </span>
               </div>
 
-              {loading ? (
+              {dataLoading ? (
                 <div className="space-y-2">
                   {[0, 1, 2, 3].map(i => (
-                    <Skeleton key={i} className="h-11 w-full" />
+                    <Skeleton key={i} className="h-10 w-full" />
                   ))}
                 </div>
               ) : history.length === 0 ? (
                 <EmptyState
                   icon={History}
                   title="No activity logged yet"
-                  description="Open resources from Library or sync via the extension to view recent updates."
+                  description="Resource opens and extension sync events appear here."
                 />
               ) : (
-                <div className="divide-y divide-[var(--border)] max-h-64 overflow-y-auto">
+                <div className="divide-y divide-[var(--border)]">
                   {history.map((h, i) => {
                     const res = unwrapResource(h.resources);
                     return (
@@ -794,7 +907,7 @@ export default function DashboardPage() {
                   })}
                 </div>
               )}
-            </Card>
+            </div>
           </div>
         </section>
       </main>
