@@ -6,15 +6,19 @@ const config: Config = {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['var(--font-inter)', 'Inter', 'system-ui', 'sans-serif'],
-        display: ['var(--font-jakarta)', 'Plus Jakarta Sans', 'var(--font-inter)', 'sans-serif'],
-        mono: ['var(--font-mono)', 'JetBrains Mono', 'ui-monospace', 'monospace']
+        sans: ['var(--font-geist-sans)', 'Inter', 'system-ui', '-apple-system', 'sans-serif'],
+        mono: ['var(--font-geist-mono)', 'ui-monospace', 'SFMono-Regular', 'monospace']
       },
       colors: {
-        obsidian: '#0B0B0D',
-        surface: '#121215',
-        edge: '#222227',
-        signal: '#E85D3F'
+        canvas: 'var(--bg-canvas)',
+        secondary: 'var(--bg-secondary)',
+        elevated: 'var(--bg-elevated)',
+        border: 'var(--border)',
+        accent: 'var(--accent)',
+        'accent-secondary': 'var(--accent-secondary)',
+        success: 'var(--success)',
+        warning: 'var(--warning)',
+        error: 'var(--error)'
       }
     }
   },

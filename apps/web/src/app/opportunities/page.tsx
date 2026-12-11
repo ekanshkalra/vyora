@@ -3,8 +3,18 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { Navbar } from '@/components/Navbar';
+import { PageHeader } from '@/components/ui/PageHeader';
+import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/Card';
+import { Button } from '@/components/ui/Button';
+import { Badge } from '@/components/ui/Badge';
+import { Input, Select } from '@/components/ui/Input';
+import { SegmentedTabs } from '@/components/ui/Tabs';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/Table';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { Skeleton } from '@/components/ui/Skeleton';
+import { useToast } from '@/components/ui/Toast';
 import type { Opportunity } from '@/types/database';
-import { ExternalLink, Users, Plus, Check } from 'lucide-react';
+import { ExternalLink, Users, Plus, Check, Compass, Copy, MapPin } from 'lucide-react';
 
 interface PodSummary {
   id: string;
@@ -16,29 +26,40 @@ interface PodSummary {
 
 export default function OpportunitiesAndPodsPage() {
   const supabase = useMemo(() => createClient(), []);
+  const { toast } = useToast();
+
+  const [loading, setLoading] = useState(true);
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
   const [userYear, setUserYear] = useState<number>(1);
   const [onlyMyYear, setOnlyMyYear] = useState(true);
   const [catFilter, setCatFilter] = useState('ALL');
   const [trackedIds, setTrackedIds] = useState<Record<string, boolean>>({});
+  const [activeTab, setActiveTab] = useState<'radar' | 'pods'>('radar');
 
   // Pods state
   const [pods, setPods] = useState<PodSummary[]>([]);
   const [podName, setPodName] = useState('');
   const [inviteCode, setInviteCode] = useState('');
-  const [podMsg, setPodMsg] = useState('');
+  const [creatingPod, setCreatingPod] = useState(false);
+  const [joiningPod, setJoiningPod] = useState(false);
 
-  async function loadAll() {
+  async function refreshPodsAndOpps() {
     const { data: { user } } = await supabase.auth.getUser();
     const [{ data: opps }, { data: prof }, { data: apps }] = await Promise.all([
       supabase.from('opportunities').select('*').eq('is_verified', true).order('created_at', { ascending: false }),
-      user ? supabase.from('profiles').select('current_year, college').eq('id', user.id).single() : Promise.resolve({ data: null }),
-      user ? supabase.from('user_applications').select('opportunity_id').eq('user_id', user.id) : Promise.resolve({ data: [] })
+      user
+        ? supabase.from('profiles').select('current_year, college').eq('id', user.id).single()
+        : Promise.resolve({ data: null }),
+      user
+        ? supabase.from('user_applications').select('opportunity_id').eq('user_id', user.id)
+        : Promise.resolve({ data: [] })
     ]);
     setOpportunities((opps || []) as Opportunity[]);
     if (prof?.current_year) setUserYear(prof.current_year);
     const tMap: Record<string, boolean> = {};
-    (apps || []).forEach((a: { opportunity_id: string | null }) => { if (a.opportunity_id) tMap[a.opportunity_id] = true; });
+    (apps || []).forEach((a: { opportunity_id: string | null }) => {
+      if (a.opportunity_id) tMap[a.opportunity_id] = true;
+    });
     setTrackedIds(tMap);
 
     if (user) {
@@ -61,178 +82,377 @@ export default function OpportunitiesAndPodsPage() {
       }
       setPods(loadedPods);
     }
+    setLoading(false);
   }
 
-  useEffect(() => { loadAll(); }, []);
+  useEffect(() => {
+    refreshPodsAndOpps();
+  }, []);
 
   async function trackOpportunity(opp: Opportunity) {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return;
-    await supabase.from('user_applications').insert({
+    const { error } = await supabase.from('user_applications').insert({
       user_id: user.id,
       opportunity_id: opp.id,
       company: opp.company,
       role_title: opp.role_title,
       status: 'interested'
     });
+    if (error) {
+      toast({ title: 'Could not track opportunity', description: error.message, tone: 'error' });
+      return;
+    }
     setTrackedIds(prev => ({ ...prev, [opp.id]: true }));
+    toast({ title: `Tracked ${opp.company}`, description: opp.role_title, tone: 'success' });
   }
 
   async function createPod(e: React.FormEvent) {
     e.preventDefault();
     const { data: { user } } = await supabase.auth.getUser();
     if (!user || !podName.trim()) return;
-    const { data: pod } = await supabase.from('study_pods').insert({
-      name: podName.trim(),
-      created_by: user.id
-    }).select().single();
+    setCreatingPod(true);
+
+    const { data: pod, error } = await supabase
+      .from('study_pods')
+      .insert({
+        name: podName.trim(),
+        created_by: user.id
+      })
+      .select()
+      .single();
+
+    if (error) {
+      setCreatingPod(false);
+      toast({ title: 'Could not create pod', description: error.message, tone: 'error' });
+      return;
+    }
+
     if (pod) {
       await supabase.from('pod_members').insert({ pod_id: pod.id, user_id: user.id, role: 'leader' });
       setPodName('');
-      setPodMsg(`Created pod! Share invite code: ${pod.invite_code}`);
-      loadAll();
+      toast({ title: `Created ${pod.name}`, description: `Invite code: ${pod.invite_code}`, tone: 'success' });
+      await refreshPodsAndOpps();
     }
+    setCreatingPod(false);
   }
 
   async function joinPod(e: React.FormEvent) {
     e.preventDefault();
     const { data: { user } } = await supabase.auth.getUser();
     if (!user || !inviteCode.trim()) return;
+    setJoiningPod(true);
+
     const { data: pod } = await supabase
       .from('study_pods')
       .select('id, name')
       .eq('invite_code', inviteCode.trim().toUpperCase())
       .single();
+
     if (!pod) {
-      setPodMsg('No pod found with that invite code.');
+      setJoiningPod(false);
+      toast({ title: 'Pod not found', description: 'Check the 8-character invite code.', tone: 'error' });
       return;
     }
-    await supabase.from('pod_members').insert({ pod_id: pod.id, user_id: user.id, role: 'member' });
+
+    const { error } = await supabase.from('pod_members').insert({
+      pod_id: pod.id,
+      user_id: user.id,
+      role: 'member'
+    });
+
+    setJoiningPod(false);
+    if (error) {
+      toast({ title: 'Could not join pod', description: error.message, tone: 'error' });
+      return;
+    }
+
     setInviteCode('');
-    setPodMsg(`Joined ${pod.name}!`);
-    loadAll();
+    toast({ title: `Joined ${pod.name}`, tone: 'success' });
+    await refreshPodsAndOpps();
   }
 
-  const visibleOpps = opportunities.filter(o => {
-    if (onlyMyYear && !(o.eligible_years || []).includes(userYear)) return false;
-    if (catFilter !== 'ALL' && o.category !== catFilter) return false;
-    return true;
-  });
+  async function copyInvite(code: string) {
+    try {
+      await navigator.clipboard.writeText(code);
+      toast({ title: `Copied code ${code}`, tone: 'success' });
+    } catch {
+      toast({ title: 'Copy failed', tone: 'error' });
+    }
+  }
+
+  const visibleOpps = useMemo(
+    () =>
+      opportunities.filter(o => {
+        if (onlyMyYear && !(o.eligible_years || []).includes(userYear)) return false;
+        if (catFilter !== 'ALL' && o.category !== catFilter) return false;
+        return true;
+      }),
+    [catFilter, onlyMyYear, opportunities, userYear]
+  );
 
   return (
-    <div className="min-h-screen">
+    <div className="vyora-shell-page min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <Navbar />
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-8">
-        {/* India Opportunity Radar */}
-        <section className="space-y-4">
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-            <div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold text-white">India Opportunity Radar</h1>
-              <p className="text-sm text-slate-400">Verified internships, NPTEL courses, GSoC, and hackathons filtered by your graduation year.</p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-200 cursor-pointer">
-                <input type="checkbox" checked={onlyMyYear} onChange={e => setOnlyMyYear(e.target.checked)} className="accent-emerald-500" />
-                Eligible for Year {userYear} Only
-              </label>
-              <select value={catFilter} onChange={e => setCatFilter(e.target.value)} className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white">
-                <option value="ALL">All Categories</option>
-                <option value="internship">Internships</option>
-                <option value="nptel">NPTEL</option>
-                <option value="gsoc">GSoC / Open Source</option>
-                <option value="hackathon">Hackathons</option>
-              </select>
-            </div>
-          </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {visibleOpps.map(opp => (
-              <article key={opp.id} className="glass-card rounded-2xl p-5 flex flex-col justify-between space-y-4">
-                <div>
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-bold uppercase">{opp.category}</span>
-                    <span className="text-slate-400">Years: {(opp.eligible_years || []).join(', ')}</span>
-                  </div>
-                  <h3 className="text-base font-bold text-white mt-2">{opp.company}</h3>
-                  <p className="text-xs text-slate-300 mt-0.5">{opp.role_title}</p>
-                  <p className="text-[11px] text-slate-400 mt-1">{opp.location}</p>
-                  <div className="flex flex-wrap gap-1.5 mt-3">
-                    {(opp.tags || []).map(t => (
-                      <span key={t} className="px-2 py-0.5 rounded bg-slate-800 text-[10px] text-slate-300">{t}</span>
-                    ))}
-                  </div>
-                </div>
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800">
-                  <a href={opp.apply_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs font-semibold text-sky-400 hover:text-sky-300">
-                    Official Portal <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                  <button
-                    type="button"
-                    disabled={trackedIds[opp.id]}
-                    onClick={() => trackOpportunity(opp)}
-                    className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
-                      trackedIds[opp.id]
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-slate-800 hover:bg-emerald-600 text-white'
-                    }`}
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6 vyora-enter">
+        <PageHeader
+          eyebrow="Career & Community"
+          title="Opportunities & Accountability Pods"
+          description="Discover verified internships, NPTEL courses, GSoC programs, and hackathons tailored to your year, alongside private campus study squads."
+          actions={
+            <SegmentedTabs
+              value={activeTab}
+              onChange={setActiveTab}
+              options={[
+                { value: 'radar', label: 'Opportunity Radar', count: visibleOpps.length },
+                { value: 'pods', label: 'Accountability Pods', count: pods.length }
+              ]}
+            />
+          }
+        />
+
+        {activeTab === 'radar' ? (
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-2 h-9 px-3 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border)] text-xs font-medium text-[var(--text-secondary)] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={onlyMyYear}
+                    onChange={e => setOnlyMyYear(e.target.checked)}
+                    className="accent-[var(--accent)]"
+                  />
+                  <span>Eligible for Year {userYear} only</span>
+                </label>
+                <div className="w-44">
+                  <Select
+                    aria-label="Filter category"
+                    value={catFilter}
+                    onChange={e => setCatFilter(e.target.value)}
                   >
-                    {trackedIds[opp.id] ? <><Check className="w-3.5 h-3.5" /> Tracked</> : '+ Track'}
-                  </button>
-                </div>
-              </article>
-            ))}
-          </div>
-        </section>
-
-        {/* Accountability Pods */}
-        <section className="space-y-4">
-          <div>
-            <h2 className="text-xl font-extrabold text-white flex items-center gap-2">
-              <Users className="w-5 h-5 text-emerald-400" /> Accountability Pods (3–5 Student Squads)
-            </h2>
-            <p className="text-xs text-slate-400">Create a private squad with friends from your campus or join via invite code to track streaks together.</p>
-          </div>
-
-          {podMsg && <div className="px-4 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-xs text-emerald-300">{podMsg}</div>}
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <form onSubmit={createPod} className="glass-card rounded-2xl p-4 flex gap-2">
-              <input value={podName} onChange={e => setPodName(e.target.value)} placeholder="New squad name (e.g. PIET DSA Grinders)" className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white" />
-              <button type="submit" className="inline-flex items-center gap-1 px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white">
-                <Plus className="w-4 h-4" /> Create
-              </button>
-            </form>
-            <form onSubmit={joinPod} className="glass-card rounded-2xl p-4 flex gap-2">
-              <input value={inviteCode} onChange={e => setInviteCode(e.target.value)} placeholder="Enter 8-char invite code" className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white uppercase font-mono" />
-              <button type="submit" className="px-4 py-2 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-500 text-white">
-                Join Pod
-              </button>
-            </form>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {pods.map(pod => (
-              <div key={pod.id} className="glass-card rounded-2xl p-5 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="font-bold text-white">{pod.name}</h3>
-                  <span className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-mono text-emerald-300">
-                    Code: {pod.invite_code}
-                  </span>
-                </div>
-                <div className="divide-y divide-slate-800">
-                  {pod.members
-                    .sort((a, b) => b.streak_days - a.streak_days)
-                    .map((m, idx) => (
-                      <div key={m.handle} className="py-2 flex items-center justify-between text-xs">
-                        <span className="text-slate-200 font-medium">#{idx + 1} {m.full_name || `@${m.handle}`}</span>
-                        <span className="font-mono text-amber-300">{m.streak_days}d · {(m.total_study_minutes / 60).toFixed(1)}h</span>
-                      </div>
-                    ))}
+                    <option value="ALL">All categories</option>
+                    <option value="internship">Internships</option>
+                    <option value="nptel">NPTEL Courses</option>
+                    <option value="gsoc">GSoC / Open Source</option>
+                    <option value="hackathon">Hackathons</option>
+                    <option value="fellowship">Fellowships</option>
+                  </Select>
                 </div>
               </div>
-            ))}
-          </div>
-        </section>
+
+              <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
+                Showing {visibleOpps.length} of {opportunities.length} verified
+              </span>
+            </div>
+
+            {loading ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {[0, 1, 2, 3, 4, 5].map(i => (
+                  <Card key={i} className="p-5 space-y-3">
+                    <Skeleton className="h-4 w-24" />
+                    <Skeleton className="h-5 w-44" />
+                    <Skeleton className="h-10 w-full" />
+                  </Card>
+                ))}
+              </div>
+            ) : visibleOpps.length === 0 ? (
+              <EmptyState
+                icon={Compass}
+                title="No matching opportunities"
+                description="Try unchecking the graduation year filter or switching back to All categories."
+                action={
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setOnlyMyYear(false);
+                      setCatFilter('ALL');
+                    }}
+                  >
+                    Show all verified listings
+                  </Button>
+                }
+              />
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {visibleOpps.map(opp => {
+                  const isTracked = Boolean(trackedIds[opp.id]);
+                  return (
+                    <Card key={opp.id} interactive className="p-5 flex flex-col justify-between gap-4 h-full">
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <Badge variant={opp.category === 'nptel' ? 'info' : 'accent'}>
+                            {opp.category.toUpperCase()}
+                          </Badge>
+                          <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                            Years {(opp.eligible_years || []).join(', ')}
+                          </span>
+                        </div>
+
+                        <div>
+                          <h3 className="text-sm font-semibold text-[var(--text-primary)]">{opp.company}</h3>
+                          <p className="text-xs text-[var(--text-secondary)] mt-0.5 line-clamp-2">
+                            {opp.role_title}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
+                          <MapPin className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{opp.location}</span>
+                        </div>
+
+                        {opp.tags && opp.tags.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {opp.tags.slice(0, 4).map(t => (
+                              <Badge key={t} variant="neutral">
+                                {t}
+                              </Badge>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-3 border-t border-[var(--border)]">
+                        <a
+                          href={opp.apply_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent)] hover:underline"
+                        >
+                          Official Portal <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={isTracked ? 'secondary' : 'primary'}
+                          disabled={isTracked}
+                          onClick={() => trackOpportunity(opp)}
+                        >
+                          {isTracked ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-[var(--success)]" /> Tracked
+                            </>
+                          ) : (
+                            <>
+                              <Plus className="w-3.5 h-3.5" /> Track
+                            </>
+                          )}
+                        </Button>
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        ) : (
+          <section className="space-y-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <Card className="p-5 space-y-3">
+                <CardHeader>
+                  <div>
+                    <CardTitle>Create Study Squad</CardTitle>
+                    <CardDescription>Start a 3–5 person accountability pod for your campus or friend group</CardDescription>
+                  </div>
+                </CardHeader>
+                <form onSubmit={createPod} className="flex gap-2">
+                  <Input
+                    value={podName}
+                    onChange={e => setPodName(e.target.value)}
+                    placeholder="e.g. PIET DSA Grinders"
+                  />
+                  <Button type="submit" loading={creatingPod} disabled={!podName.trim()}>
+                    <Plus className="w-3.5 h-3.5" /> Create
+                  </Button>
+                </form>
+              </Card>
+
+              <Card className="p-5 space-y-3">
+                <CardHeader>
+                  <div>
+                    <CardTitle>Join Existing Pod</CardTitle>
+                    <CardDescription>Enter an 8-character invite code shared by a squad leader</CardDescription>
+                  </div>
+                </CardHeader>
+                <form onSubmit={joinPod} className="flex gap-2">
+                  <Input
+                    value={inviteCode}
+                    onChange={e => setInviteCode(e.target.value)}
+                    placeholder="8-CHAR CODE"
+                    className="uppercase font-mono"
+                  />
+                  <Button type="submit" variant="secondary" loading={joiningPod} disabled={!inviteCode.trim()}>
+                    Join Pod
+                  </Button>
+                </form>
+              </Card>
+            </div>
+
+            {pods.length === 0 ? (
+              <EmptyState
+                icon={Users}
+                title="You are not in an accountability pod yet"
+                description="Create a squad or join with an invite code above to compare daily streaks and focus hours."
+              />
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {pods.map(pod => (
+                  <Card key={pod.id} className="p-5 space-y-4">
+                    <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--border)]">
+                      <div>
+                        <h3 className="text-sm font-semibold text-[var(--text-primary)]">{pod.name}</h3>
+                        <p className="text-xs text-[var(--text-muted)]">
+                          {pod.members.length} {pod.members.length === 1 ? 'member' : 'members'}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => copyInvite(pod.invite_code)}
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span className="font-mono">{pod.invite_code}</span>
+                      </Button>
+                    </div>
+
+                    <Table>
+                      <TableHeader>
+                        <tr>
+                          <TableHead>Rank</TableHead>
+                          <TableHead>Member</TableHead>
+                          <TableHead className="text-right">Streak</TableHead>
+                          <TableHead className="text-right">Focus</TableHead>
+                        </tr>
+                      </TableHeader>
+                      <TableBody>
+                        {[...pod.members]
+                          .sort((a, b) => b.streak_days - a.streak_days)
+                          .map((m, idx) => (
+                            <TableRow key={m.handle}>
+                              <TableCell className="font-mono text-xs text-[var(--text-muted)]">#{idx + 1}</TableCell>
+                              <TableCell className="text-xs font-medium">
+                                {m.full_name || `@${m.handle}`}
+                              </TableCell>
+                              <TableCell className="text-right font-mono text-xs tabular-nums">
+                                <Badge variant="warning">{m.streak_days}d</Badge>
+                              </TableCell>
+                              <TableCell className="text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
+                                {(m.total_study_minutes / 60).toFixed(1)}h
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                      </TableBody>
+                    </Table>
+                  </Card>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
       </main>
     </div>
   );

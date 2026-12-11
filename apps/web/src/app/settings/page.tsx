@@ -5,8 +5,15 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import { Navbar } from '@/components/Navbar';
+import { useTheme } from '@/components/ThemeProvider';
+import { PageHeader } from '@/components/ui/PageHeader';
+import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/Card';
+import { Button } from '@/components/ui/Button';
+import { FieldLabel, Input, Select } from '@/components/ui/Input';
+import { Skeleton } from '@/components/ui/Skeleton';
+import { useToast } from '@/components/ui/Toast';
 import type { Profile, TargetTrack } from '@/types/database';
-import { Check, Copy, ExternalLink, Save, KeyRound, Globe } from 'lucide-react';
+import { Check, Copy, ExternalLink, Save, KeyRound, Globe, Plus, Sun, Moon } from 'lucide-react';
 
 const KNOWN_SKILL_OPTIONS = [
   { tag: 'cpp_basics', label: 'C++ Basics (Variables, Loops, Functions, Arrays, Strings)' },
@@ -20,6 +27,8 @@ const KNOWN_SKILL_OPTIONS = [
 export default function SettingsPage() {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
+  const { theme, setTheme } = useTheme();
+  const { toast } = useToast();
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -107,6 +116,7 @@ export default function SettingsPage() {
     try {
       await navigator.clipboard.writeText(extensionApiKey);
       setCopied(true);
+      toast({ title: 'Extension API key copied', tone: 'success' });
       setTimeout(() => setCopied(false), 2000);
     } catch {
       setErrorMsg('Could not copy to clipboard. Please copy the key manually.');
@@ -173,76 +183,85 @@ export default function SettingsPage() {
       setSavedHandle(updated.handle);
       setDailyMinutes(updated.daily_minutes);
       setSavedMsg('Saved!');
+      toast({ title: 'Settings saved', tone: 'success' });
       router.refresh();
     }
   }
 
   return (
-    <div className="min-h-screen">
+    <div className="vyora-shell-page min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <Navbar handle={savedHandle || undefined} streakDays={streakDays} />
-      <main className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-          <div>
-            <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">Account &amp; Profile</span>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-white mt-1">Profile &amp; Settings</h1>
-            <p className="text-sm text-slate-400">
-              Update your academic profile, roadmap track, platform usernames, and Chrome extension sync key anytime.
-            </p>
-          </div>
-          {savedHandle && isPublic && (
-            <Link
-              href={`/u/${savedHandle}`}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 self-start"
-            >
-              View /u/{savedHandle} <ExternalLink className="w-3.5 h-3.5" />
-            </Link>
-          )}
-        </div>
+
+      <main className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6 vyora-enter">
+        <PageHeader
+          eyebrow="Account & Preferences"
+          title="Profile & Settings"
+          description="Update your academic details, roadmap baseline, external platform handles, theme preference, and extension key."
+          actions={
+            savedHandle &&
+            isPublic && (
+              <Link href={`/u/${savedHandle}`}>
+                <Button type="button" variant="secondary">
+                  View /u/{savedHandle} <ExternalLink className="w-3.5 h-3.5" />
+                </Button>
+              </Link>
+            )
+          }
+        />
 
         {savedMsg && (
-          <div className="px-4 py-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-sm font-semibold text-emerald-300 flex items-center gap-2">
+          <div className="px-4 py-3 rounded-xl bg-[var(--success-soft)] border border-[var(--success)]/30 text-sm font-medium text-[var(--success)] flex items-center gap-2">
             <Check className="w-4 h-4 shrink-0" /> {savedMsg} Your profile settings have been updated.
           </div>
         )}
 
         {errorMsg && (
-          <div className="px-4 py-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-sm text-rose-300">
+          <div className="px-4 py-3 rounded-xl bg-[var(--error-soft)] border border-[var(--error)]/30 text-sm text-[var(--error)]">
             {errorMsg}
           </div>
         )}
 
         {loading ? (
-          <div className="glass-card rounded-2xl p-6 space-y-4 animate-pulse">
-            <div className="h-5 w-48 rounded bg-slate-800" />
+          <Card className="p-6 space-y-4">
+            <Skeleton className="h-5 w-48" />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="h-10 rounded-xl bg-slate-800/80" />
-              <div className="h-10 rounded-xl bg-slate-800/80" />
-              <div className="h-10 rounded-xl bg-slate-800/80" />
-              <div className="h-10 rounded-xl bg-slate-800/80" />
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
             </div>
-            <div className="h-28 rounded-xl bg-slate-800/60" />
-          </div>
+            <Skeleton className="h-24 w-full" />
+          </Card>
         ) : (
-          <form onSubmit={handleSave} className="space-y-6">
-            <section className="glass-card rounded-2xl p-5 sm:p-6 space-y-4">
-              <h2 className="text-sm font-bold uppercase tracking-wider text-slate-300">Identity &amp; Academic Details</h2>
+          <form onSubmit={handleSave} className="space-y-5">
+            {/* Identity & Academic */}
+            <Card className="p-5 sm:p-6 space-y-4">
+              <CardHeader>
+                <div>
+                  <CardTitle>Identity &amp; Academic Profile</CardTitle>
+                  <CardDescription>Displayed on your workspace overview, resume header, and public profile</CardDescription>
+                </div>
+              </CardHeader>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Full Name</label>
-                  <input
+                  <FieldLabel htmlFor="set-name">Full Name</FieldLabel>
+                  <Input
+                    id="set-name"
                     required
                     value={fullName}
                     onChange={e => setFullName(e.target.value)}
                     placeholder="Your name"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Public Handle *</label>
-                  <div className="flex items-center rounded-xl bg-slate-900 border border-slate-700 overflow-hidden">
-                    <span className="px-3 py-2 text-xs font-mono text-slate-400 bg-slate-800/70 border-r border-slate-700">/u/</span>
+                  <FieldLabel htmlFor="set-handle">Public Handle *</FieldLabel>
+                  <div className="flex items-center rounded-lg bg-[var(--bg-canvas)] border border-[var(--border)] focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent-soft)] overflow-hidden h-9">
+                    <span className="px-3 h-full flex items-center text-xs font-mono text-[var(--text-muted)] bg-[var(--bg-elevated)] border-r border-[var(--border)]">
+                      /u/
+                    </span>
                     <input
+                      id="set-handle"
                       required
                       value={handle}
                       onChange={e => {
@@ -250,118 +269,179 @@ export default function SettingsPage() {
                         if (handleError) setHandleError('');
                       }}
                       placeholder="your_handle"
-                      className="w-full px-3 py-2 bg-transparent text-sm text-white font-mono focus:outline-none"
+                      className="w-full h-full px-3 bg-transparent text-sm text-[var(--text-primary)] font-mono focus:outline-none"
                     />
                   </div>
-                  {handleError && <p className="text-xs text-rose-400 mt-1">{handleError}</p>}
+                  {handleError && <p className="text-xs text-[var(--error)] mt-1">{handleError}</p>}
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">College / University</label>
-                  <input
+                  <FieldLabel htmlFor="set-college">College / University</FieldLabel>
+                  <Input
+                    id="set-college"
                     value={college}
                     onChange={e => setCollege(e.target.value)}
                     placeholder="e.g. PIET Panipat"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Branch</label>
-                  <input
+                  <FieldLabel htmlFor="set-branch">Branch</FieldLabel>
+                  <Input
+                    id="set-branch"
                     value={branch}
                     onChange={e => setBranch(e.target.value)}
                     placeholder="AI/ML"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Current Year</label>
-                  <select
+                  <FieldLabel htmlFor="set-year">Current Year</FieldLabel>
+                  <Select
+                    id="set-year"
                     value={currentYear}
                     onChange={e => setCurrentYear(Number(e.target.value))}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white"
                   >
                     <option value={1}>1st Year</option>
                     <option value={2}>2nd Year</option>
                     <option value={3}>3rd Year</option>
                     <option value={4}>4th Year</option>
-                  </select>
+                  </Select>
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Graduation Year</label>
-                  <input
+                  <FieldLabel htmlFor="set-grad">Graduation Year</FieldLabel>
+                  <Input
+                    id="set-grad"
                     type="number"
                     min={2024}
                     max={2035}
                     value={gradYear}
                     onChange={e => setGradYear(Number(e.target.value))}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Daily Study Minutes</label>
-                  <input
+                  <FieldLabel htmlFor="set-mins">Daily Study Minutes</FieldLabel>
+                  <Input
+                    id="set-mins"
                     type="number"
                     min={30}
                     max={600}
                     value={dailyMinutes}
                     onChange={e => setDailyMinutes(Number(e.target.value))}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Target Track</label>
-                  <select
+                  <FieldLabel htmlFor="set-track">Target Track</FieldLabel>
+                  <Select
+                    id="set-track"
                     value={targetTrack}
                     onChange={e => setTargetTrack(e.target.value as TargetTrack)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white"
                   >
                     <option value="sde_aiml">SDE + AI/ML</option>
                     <option value="sde">SDE</option>
                     <option value="aiml">AI / ML</option>
                     <option value="fullstack">Full-Stack</option>
                     <option value="datascience">Data Science</option>
-                  </select>
+                  </Select>
                 </div>
               </div>
-            </section>
+            </Card>
 
-            <section className="glass-card rounded-2xl p-5 sm:p-6 space-y-4">
-              <h2 className="text-sm font-bold uppercase tracking-wider text-slate-300">Connected Platforms &amp; Visibility</h2>
+            {/* Theme Preferences */}
+            <Card className="p-5 sm:p-6 space-y-4">
+              <CardHeader>
+                <div>
+                  <CardTitle>Appearance</CardTitle>
+                  <CardDescription>Choose your preferred workspace theme across all devices</CardDescription>
+                </div>
+              </CardHeader>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setTheme('dark')}
+                  className={`vyora-press flex items-center justify-between p-4 rounded-xl border text-left transition-colors ${
+                    theme === 'dark'
+                      ? 'bg-[var(--accent-soft)] border-[var(--accent-border)]'
+                      : 'bg-[var(--bg-canvas)] border-[var(--border)] hover:border-[var(--border-strong)]'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="w-8 h-8 rounded-lg bg-[#111318] border border-[#2A303B] flex items-center justify-center">
+                      <Moon className="w-4 h-4 text-[#8B7CF6]" />
+                    </div>
+                    <div>
+                      <div className="text-sm font-medium text-[var(--text-primary)]">Dark Mode</div>
+                      <div className="text-xs text-[var(--text-muted)]">Primary low-glare studio palette</div>
+                    </div>
+                  </div>
+                  {theme === 'dark' && <Check className="w-4 h-4 text-[var(--accent)]" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTheme('light')}
+                  className={`vyora-press flex items-center justify-between p-4 rounded-xl border text-left transition-colors ${
+                    theme === 'light'
+                      ? 'bg-[var(--accent-soft)] border-[var(--accent-border)]'
+                      : 'bg-[var(--bg-canvas)] border-[var(--border)] hover:border-[var(--border-strong)]'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="w-8 h-8 rounded-lg bg-[#F8F9FB] border border-[#E2E6EE] flex items-center justify-center">
+                      <Sun className="w-4 h-4 text-[#6E5CE6]" />
+                    </div>
+                    <div>
+                      <div className="text-sm font-medium text-[var(--text-primary)]">Light Mode</div>
+                      <div className="text-xs text-[var(--text-muted)]">High-clarity daylight workspace</div>
+                    </div>
+                  </div>
+                  {theme === 'light' && <Check className="w-4 h-4 text-[var(--accent)]" />}
+                </button>
+              </div>
+            </Card>
+
+            {/* Connected Platforms & Visibility */}
+            <Card className="p-5 sm:p-6 space-y-4">
+              <CardHeader>
+                <div>
+                  <CardTitle>Connected Platforms &amp; Visibility</CardTitle>
+                  <CardDescription>Handles used for profile syncing and public proof-of-work sharing</CardDescription>
+                </div>
+              </CardHeader>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">LeetCode Username</label>
-                  <input
+                  <FieldLabel htmlFor="set-lc">LeetCode Username</FieldLabel>
+                  <Input
+                    id="set-lc"
                     value={leetcodeUsername}
                     onChange={e => setLeetcodeUsername(e.target.value)}
                     placeholder="e.g. ekansh_dev"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">GitHub Username</label>
-                  <input
+                  <FieldLabel htmlFor="set-gh">GitHub Username</FieldLabel>
+                  <Input
+                    id="set-gh"
                     value={githubUsername}
                     onChange={e => setGithubUsername(e.target.value)}
                     placeholder="e.g. ekanshkalra"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white"
                   />
                 </div>
               </div>
 
-              <label className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 cursor-pointer">
-                <div className="flex items-start gap-2.5">
-                  <Globe className="w-4 h-4 text-emerald-400 mt-0.5 shrink-0" />
+              <label className="flex items-center justify-between gap-4 p-4 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border)] cursor-pointer">
+                <div className="flex items-start gap-3">
+                  <Globe className="w-4 h-4 text-[var(--accent)] mt-0.5 shrink-0" />
                   <div>
-                    <div className="text-sm font-semibold text-white">Public Proof-of-Work Profile</div>
-                    <div className="text-xs text-slate-400">
-                      Allow recruiters and peers to view your verified streaks, DSA count, and featured projects at /u/{handle || 'handle'}.
+                    <div className="text-sm font-medium text-[var(--text-primary)]">Public Proof-of-Work Profile</div>
+                    <div className="text-xs text-[var(--text-secondary)] mt-0.5">
+                      Allow recruiters and peers to view your verified streaks, DSA count, and featured projects at{' '}
+                      <span className="font-mono">/u/{handle || 'handle'}</span>.
                     </div>
                   </div>
                 </div>
@@ -369,16 +449,20 @@ export default function SettingsPage() {
                   type="checkbox"
                   checked={isPublic}
                   onChange={e => setIsPublic(e.target.checked)}
-                  className="w-4 h-4 accent-emerald-500 shrink-0"
+                  className="w-4 h-4 accent-[var(--accent)] shrink-0"
                 />
               </label>
-            </section>
+            </Card>
 
-            <section className="glass-card rounded-2xl p-5 sm:p-6 space-y-3">
-              <div>
-                <h2 className="text-sm font-bold uppercase tracking-wider text-slate-300">Known Skills (Onboarding Baseline)</h2>
-                <p className="text-xs text-slate-400 mt-0.5">Select the topics you already know well.</p>
-              </div>
+            {/* Known Skills */}
+            <Card className="p-5 sm:p-6 space-y-3">
+              <CardHeader>
+                <div>
+                  <CardTitle>Known Skills Baseline</CardTitle>
+                  <CardDescription>Topics included in your technical baseline and resume summary</CardDescription>
+                </div>
+              </CardHeader>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {KNOWN_SKILL_OPTIONS.map(sk => {
                   const active = knownSkills.includes(sk.tag);
@@ -387,54 +471,69 @@ export default function SettingsPage() {
                       key={sk.tag}
                       type="button"
                       onClick={() => toggleSkill(sk.tag)}
-                      className={`text-left px-3 py-2.5 rounded-xl text-xs font-medium border transition ${
+                      className={`vyora-press flex items-center gap-2.5 text-left px-3 py-2.5 rounded-lg text-xs font-medium border transition-colors ${
                         active
-                          ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-200'
-                          : 'bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700'
+                          ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--text-primary)]'
+                          : 'bg-[var(--bg-canvas)] border-[var(--border)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
                       }`}
                     >
-                      {active ? '✓ ' : '+ '}{sk.label}
+                      <span
+                        className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
+                          active
+                            ? 'bg-[var(--accent)] border-[var(--accent)] text-white'
+                            : 'border-[var(--border-strong)] text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {active ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                      </span>
+                      <span>{sk.label}</span>
                     </button>
                   );
                 })}
               </div>
-            </section>
+            </Card>
 
-            <section className="glass-card rounded-2xl p-5 sm:p-6 space-y-3">
+            {/* Chrome Extension API Key */}
+            <Card className="p-5 sm:p-6 space-y-3">
               <div className="flex items-center gap-2">
-                <KeyRound className="w-4 h-4 text-emerald-400" />
-                <h2 className="text-sm font-bold uppercase tracking-wider text-slate-300">Chrome Extension API Key</h2>
+                <KeyRound className="w-4 h-4 text-[var(--accent)]" />
+                <CardTitle>Chrome Extension API Key</CardTitle>
               </div>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-[var(--text-secondary)]">
                 Paste this read-only key into the VYORA Chrome Extension popup to auto-sync YouTube watch bars and study docs.
               </p>
               <div className="flex flex-col sm:flex-row gap-2">
-                <input
+                <Input
                   type="text"
                   readOnly
                   value={extensionApiKey}
                   aria-label="Extension API Key"
-                  className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs font-mono text-emerald-300 select-all"
+                  className="font-mono text-xs select-all"
                 />
-                <button
+                <Button
                   type="button"
+                  variant="secondary"
                   onClick={copyApiKey}
                   disabled={!extensionApiKey}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 transition disabled:opacity-50"
+                  className="shrink-0"
                 >
-                  {copied ? <><Check className="w-3.5 h-3.5 text-emerald-400" /> Copied!</> : <><Copy className="w-3.5 h-3.5" /> Copy Key</>}
-                </button>
+                  {copied ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-[var(--success)]" /> Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" /> Copy Key
+                    </>
+                  )}
+                </Button>
               </div>
-            </section>
+            </Card>
 
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                disabled={saving}
-                className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-900/30 transition disabled:opacity-60"
-              >
+            <div className="flex justify-end pt-1">
+              <Button type="submit" size="lg" loading={saving}>
                 <Save className="w-4 h-4" /> {saving ? 'Saving...' : 'Save Settings'}
-              </button>
+              </Button>
             </div>
           </form>
         )}

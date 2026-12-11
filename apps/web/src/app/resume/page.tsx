@@ -3,60 +3,126 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { Navbar } from '@/components/Navbar';
+import { PageHeader } from '@/components/ui/PageHeader';
+import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/Card';
+import { Button } from '@/components/ui/Button';
+import { Badge } from '@/components/ui/Badge';
+import { FieldLabel, Input, Textarea } from '@/components/ui/Input';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { Skeleton } from '@/components/ui/Skeleton';
+import { useToast } from '@/components/ui/Toast';
 import { generateAtsLatex } from '@/lib/resumeLatex';
 import type { Profile, PortfolioProject } from '@/types/database';
-import { Download, Printer, Plus } from 'lucide-react';
+import { Download, Printer, Plus, Trash2, Star, FolderGit2 } from 'lucide-react';
 
 export default function ResumeBuilderPage() {
   const supabase = useMemo(() => createClient(), []);
+  const { toast } = useToast();
+
+  const [loading, setLoading] = useState(true);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [projects, setProjects] = useState<PortfolioProject[]>([]);
   const [dsaCount, setDsaCount] = useState(0);
 
-  // New project form
+  // Add project form
   const [title, setTitle] = useState('');
+  const [windowLabel, setWindowLabel] = useState('2026–2027');
   const [stack, setStack] = useState('C++, OOP, STL');
   const [repoUrl, setRepoUrl] = useState('');
   const [impact, setImpact] = useState('');
+  const [saving, setSaving] = useState(false);
 
-  async function loadAll() {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return;
-    const [{ data: prof }, { data: projs }, { count }] = await Promise.all([
-      supabase.from('profiles').select('*').eq('id', user.id).single(),
-      supabase.from('projects').select('*').eq('user_id', user.id).order('created_at', { ascending: false }),
-      supabase.from('dsa_problems').select('id', { count: 'exact', head: true }).eq('user_id', user.id)
-    ]);
-    if (prof) setProfile(prof as Profile);
-    setProjects((projs || []) as PortfolioProject[]);
-    setDsaCount(count || 0);
-  }
-
-  useEffect(() => { loadAll(); }, []);
+  useEffect(() => {
+    let active = true;
+    async function loadAll() {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!active) return;
+      if (!user) {
+        setLoading(false);
+        return;
+      }
+      const [{ data: prof }, { data: projs }, { count }] = await Promise.all([
+        supabase.from('profiles').select('*').eq('id', user.id).single(),
+        supabase.from('projects').select('*').eq('user_id', user.id).order('created_at', { ascending: false }),
+        supabase.from('dsa_problems').select('id', { count: 'exact', head: true }).eq('user_id', user.id)
+      ]);
+      if (!active) return;
+      if (prof) setProfile(prof as Profile);
+      setProjects((projs || []) as PortfolioProject[]);
+      setDsaCount(count || 0);
+      setLoading(false);
+    }
+    loadAll();
+    return () => {
+      active = false;
+    };
+  }, [supabase]);
 
   async function addProject(e: React.FormEvent) {
     e.preventDefault();
     if (!profile || !title.trim()) return;
-    const { data } = await supabase.from('projects').insert({
-      user_id: profile.id,
-      title: title.trim(),
-      window_label: '2026–2027',
-      tech_stack: stack.split(',').map(s => s.trim()).filter(Boolean),
-      repo_url: repoUrl.trim(),
-      impact_summary: impact.trim(),
-      is_featured: true
-    }).select().single();
+    setSaving(true);
+    const { data, error } = await supabase
+      .from('projects')
+      .insert({
+        user_id: profile.id,
+        title: title.trim(),
+        window_label: windowLabel.trim() || '2026–2027',
+        tech_stack: stack
+          .split(',')
+          .map(s => s.trim())
+          .filter(Boolean),
+        repo_url: repoUrl.trim(),
+        impact_summary: impact.trim(),
+        is_featured: true
+      })
+      .select()
+      .single();
+
+    setSaving(false);
+
+    if (error) {
+      toast({ title: 'Could not add project', description: error.message, tone: 'error' });
+      return;
+    }
+
     if (data) {
       setProjects(prev => [data as PortfolioProject, ...prev]);
       setTitle('');
       setRepoUrl('');
       setImpact('');
+      toast({ title: 'Project added to resume', tone: 'success' });
     }
+  }
+
+  async function toggleFeatured(proj: PortfolioProject) {
+    const next = !proj.is_featured;
+    setProjects(prev => prev.map(p => (p.id === proj.id ? { ...p, is_featured: next } : p)));
+    const { error } = await supabase.from('projects').update({ is_featured: next }).eq('id', proj.id);
+    if (error) {
+      setProjects(prev => prev.map(p => (p.id === proj.id ? { ...p, is_featured: !next } : p)));
+      toast({ title: 'Could not update project', description: error.message, tone: 'error' });
+    }
+  }
+
+  async function removeProject(proj: PortfolioProject) {
+    const { error } = await supabase.from('projects').delete().eq('id', proj.id);
+    if (error) {
+      toast({ title: 'Could not remove project', description: error.message, tone: 'error' });
+      return;
+    }
+    setProjects(prev => prev.filter(p => p.id !== proj.id));
+    toast({ title: `Removed ${proj.title}`, tone: 'info' });
   }
 
   function downloadTex() {
     if (!profile) return;
-    const tex = generateAtsLatex(profile, projects.filter(p => p.is_featured), dsaCount, profile.known_skills || []);
+    const tex = generateAtsLatex(
+      profile,
+      projects.filter(p => p.is_featured),
+      dsaCount,
+      profile.known_skills || []
+    );
     const blob = new Blob([tex], { type: 'application/x-tex' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -66,78 +132,261 @@ export default function ResumeBuilderPage() {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+    toast({ title: 'Exported LaTeX resume (.tex)', tone: 'success' });
   }
 
+  const featuredProjects = projects.filter(p => p.is_featured);
+
   return (
-    <div className="min-h-screen">
-      <div className="print:hidden"><Navbar handle={profile?.handle} streakDays={profile?.streak_days} /></div>
-      <main className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-        <div className="flex flex-wrap items-end justify-between gap-4 print:hidden">
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-white">Project-to-Resume ATS Builder</h1>
-            <p className="text-sm text-slate-400">Auto-compiles your verified VYORA profile, DSA count, and featured projects into an ATS-ready 1-page resume.</p>
-          </div>
-          <div className="flex gap-2">
-            <button type="button" onClick={downloadTex} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white">
-              <Download className="w-4 h-4" /> Export LaTeX (.tex)
-            </button>
-            <button type="button" onClick={() => window.print()} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-white border border-slate-700">
-              <Printer className="w-4 h-4" /> Print / PDF
-            </button>
-          </div>
+    <div className="vyora-shell-page min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] print:bg-white">
+      <div className="print:hidden">
+        <Navbar handle={profile?.handle} streakDays={profile?.streak_days} />
+      </div>
+
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6 vyora-enter print:max-w-none print:p-0">
+        <div className="print:hidden">
+          <PageHeader
+            eyebrow="Career Output"
+            title="ATS Resume Builder"
+            description="Manage featured projects and export your verified VYORA profile to LaTeX or a clean 1-page printable PDF."
+            actions={
+              <>
+                <Button type="button" variant="secondary" onClick={() => window.print()} disabled={loading}>
+                  <Printer className="w-4 h-4" /> Print / PDF
+                </Button>
+                <Button type="button" onClick={downloadTex} disabled={loading || !profile}>
+                  <Download className="w-4 h-4" /> Export LaTeX (.tex)
+                </Button>
+              </>
+            }
+          />
         </div>
 
-        {/* Add Project Form */}
-        <form onSubmit={addProject} className="glass-card rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 print:hidden">
-          <input required value={title} onChange={e => setTitle(e.target.value)} placeholder="Project Title" className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white" />
-          <input value={stack} onChange={e => setStack(e.target.value)} placeholder="Tech stack (comma separated)" className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white" />
-          <input value={repoUrl} onChange={e => setRepoUrl(e.target.value)} placeholder="GitHub Repo URL" className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white" />
-          <button type="submit" className="inline-flex items-center justify-center gap-1 px-4 py-2 rounded-xl text-sm font-bold bg-sky-600 hover:bg-sky-500 text-white">
-            <Plus className="w-4 h-4" /> Add Project
-          </button>
-          <input value={impact} onChange={e => setImpact(e.target.value)} placeholder="One-line measurable impact bullet for resume..." className="sm:col-span-2 lg:col-span-4 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white" />
-        </form>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Left Editor Panel (Theme-consistent Dark/Light UI) */}
+          <div className="lg:col-span-5 space-y-4 print:hidden">
+            <Card className="p-5 space-y-4">
+              <CardHeader>
+                <div>
+                  <CardTitle>Add Project</CardTitle>
+                  <CardDescription>Featured projects appear on both your resume and public profile</CardDescription>
+                </div>
+              </CardHeader>
 
-        {/* Live 1-Page ATS Print Preview */}
-        <section className="bg-white text-slate-900 rounded-2xl p-8 shadow-2xl space-y-5 print:shadow-none print:p-0">
-          <div className="text-center border-b border-slate-300 pb-4">
-            <h2 className="text-2xl font-extrabold tracking-tight">{profile?.full_name || 'Your Name'}</h2>
-            <p className="text-xs text-slate-600 mt-1">
-              {profile?.college || 'College'} · {profile?.branch || 'AI/ML'} (Class of {profile?.grad_year || 2030})
-              {profile?.github_username ? ` · github.com/${profile.github_username}` : ''}
-              {profile?.handle ? ` · vyora.app/u/${profile.handle}` : ''}
-            </p>
-          </div>
-
-          <div>
-            <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 border-b border-slate-300 pb-1">Education &amp; Technical Summary</h3>
-            <p className="text-xs mt-2">
-              <b>{profile?.college || 'University'}</b> — B.Tech in {profile?.branch || 'CS / AI & ML'} (Year {profile?.current_year || 1})
-            </p>
-            <p className="text-xs mt-1">
-              <b>Verified DSA Practice:</b> {dsaCount}+ logged problems {profile?.leetcode_username ? `(LeetCode: ${profile.leetcode_username})` : ''} · <b>Skills:</b> {(profile?.known_skills || ['C++', 'Python', 'DSA', 'SQL', 'Git']).join(', ')}
-            </p>
-          </div>
-
-          <div>
-            <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 border-b border-slate-300 pb-1">Projects</h3>
-            <div className="space-y-3 mt-2">
-              {projects.length === 0 ? (
-                <p className="text-xs text-slate-500 italic">Add a project above to populate your live ATS resume.</p>
-              ) : (
-                projects.map(p => (
-                  <div key={p.id}>
-                    <div className="flex justify-between text-xs font-bold">
-                      <span>{p.title} <span className="font-normal text-slate-600">| {(p.tech_stack || []).join(', ')}</span></span>
-                      <span className="text-slate-600">{p.window_label}</span>
-                    </div>
-                    <p className="text-xs text-slate-700 mt-0.5">• {p.impact_summary || 'Designed, implemented, and documented end-to-end engineering project.'}</p>
+              <form onSubmit={addProject} className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <FieldLabel htmlFor="res-title">Project Title *</FieldLabel>
+                    <Input
+                      id="res-title"
+                      required
+                      value={title}
+                      onChange={e => setTitle(e.target.value)}
+                      placeholder="e.g. VYORA Sync Engine"
+                    />
                   </div>
-                ))
+                  <div>
+                    <FieldLabel htmlFor="res-window">Timeline</FieldLabel>
+                    <Input
+                      id="res-window"
+                      value={windowLabel}
+                      onChange={e => setWindowLabel(e.target.value)}
+                      placeholder="2026–2027"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <FieldLabel htmlFor="res-stack">Tech Stack (comma separated)</FieldLabel>
+                  <Input
+                    id="res-stack"
+                    value={stack}
+                    onChange={e => setStack(e.target.value)}
+                    placeholder="TypeScript, Next.js, PostgreSQL"
+                  />
+                </div>
+
+                <div>
+                  <FieldLabel htmlFor="res-repo">GitHub Repo URL</FieldLabel>
+                  <Input
+                    id="res-repo"
+                    type="url"
+                    value={repoUrl}
+                    onChange={e => setRepoUrl(e.target.value)}
+                    placeholder="https://github.com/..."
+                  />
+                </div>
+
+                <div>
+                  <FieldLabel htmlFor="res-impact">Impact Bullet</FieldLabel>
+                  <Textarea
+                    id="res-impact"
+                    rows={2}
+                    value={impact}
+                    onChange={e => setImpact(e.target.value)}
+                    placeholder="Engineered ... reducing latency by 40% across ..."
+                  />
+                </div>
+
+                <Button type="submit" loading={saving} className="w-full">
+                  <Plus className="w-4 h-4" /> Add Project
+                </Button>
+              </form>
+            </Card>
+
+            <Card className="p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <CardTitle>Saved Projects ({projects.length})</CardTitle>
+                <Badge variant="accent">{featuredProjects.length} on resume</Badge>
+              </div>
+
+              {loading ? (
+                <div className="space-y-2">
+                  <Skeleton className="h-14 w-full" />
+                  <Skeleton className="h-14 w-full" />
+                </div>
+              ) : projects.length === 0 ? (
+                <EmptyState
+                  icon={FolderGit2}
+                  title="No projects added yet"
+                  description="Add a project above to include it in your ATS resume and LaTeX export."
+                />
+              ) : (
+                <div className="divide-y divide-[var(--border)]">
+                  {projects.map(p => (
+                    <div key={p.id} className="py-3 first:pt-0 last:pb-0 flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[var(--text-primary)] truncate">{p.title}</div>
+                        <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
+                          {(p.tech_stack || []).join(', ')}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => toggleFeatured(p)}
+                          title={p.is_featured ? 'Included on resume' : 'Hidden from resume'}
+                          className={`p-1.5 rounded-md border text-xs transition-colors ${
+                            p.is_featured
+                              ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent)]'
+                              : 'bg-[var(--bg-canvas)] border-[var(--border)] text-[var(--text-muted)]'
+                          }`}
+                        >
+                          <Star className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeProject(p)}
+                          aria-label={`Remove ${p.title}`}
+                          className="p-1.5 rounded-md border border-transparent text-[var(--text-muted)] hover:text-[var(--error)] hover:bg-[var(--error-soft)] transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               )}
-            </div>
+            </Card>
           </div>
-        </section>
+
+          {/* Right Paper Preview (Isolated Conventional Document Sheet) */}
+          <div className="lg:col-span-7 print:col-span-12">
+            <div className="mb-2 flex items-center justify-between text-xs text-[var(--text-muted)] print:hidden">
+              <span>Live 1-Page ATS Document Preview</span>
+              <span className="font-mono">US Letter · Conventional Print Styling</span>
+            </div>
+
+            <section
+              aria-label="ATS Resume Paper Preview"
+              className="bg-white text-[#111827] border border-[#D1D5DB] rounded-lg p-7 sm:p-10 shadow-sm space-y-5 print:border-0 print:shadow-none print:rounded-none print:p-0"
+              style={{ fontFamily: 'Georgia, Cambria, "Times New Roman", Times, serif' }}
+            >
+              {loading ? (
+                <div className="space-y-4 animate-pulse">
+                  <div className="h-7 w-48 mx-auto rounded bg-neutral-200" />
+                  <div className="h-3 w-72 mx-auto rounded bg-neutral-200" />
+                  <div className="h-24 w-full rounded bg-neutral-100 mt-4" />
+                </div>
+              ) : (
+                <>
+                  <header className="text-center border-b border-[#D1D5DB] pb-3.5">
+                    <h2 className="text-2xl font-bold tracking-tight text-[#111827]">
+                      {profile?.full_name || 'Your Name'}
+                    </h2>
+                    <p className="text-xs text-[#4B5563] mt-1">
+                      {profile?.college || 'College / University'} · {profile?.branch || 'Computer Science'} (Class of{' '}
+                      {profile?.grad_year || 2030})
+                      {profile?.github_username ? ` · github.com/${profile.github_username}` : ''}
+                      {profile?.handle ? ` · vyora.app/u/${profile.handle}` : ''}
+                    </p>
+                  </header>
+
+                  <section className="space-y-1.5">
+                    <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#1F2937] border-b border-[#D1D5DB] pb-0.5">
+                      Education
+                    </h3>
+                    <div className="flex items-baseline justify-between gap-2 text-xs text-[#111827]">
+                      <span className="font-bold">{profile?.college || 'University'}</span>
+                      <span className="italic text-[#4B5563]">Expected {profile?.grad_year || 2030}</span>
+                    </div>
+                    <p className="text-xs text-[#374151]">
+                      B.Tech in {profile?.branch || 'Computer Science & AI/ML'} (Year {profile?.current_year || 1})
+                    </p>
+                  </section>
+
+                  <section className="space-y-1.5">
+                    <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#1F2937] border-b border-[#D1D5DB] pb-0.5">
+                      Technical Skills &amp; Problem Solving
+                    </h3>
+                    <p className="text-xs text-[#1F2937] leading-relaxed">
+                      <span className="font-bold">Core Skills:</span>{' '}
+                      {profile?.known_skills && profile.known_skills.length > 0
+                        ? profile.known_skills.map(s => s.replace(/_/g, ' ')).join(', ')
+                        : 'C++, Python, Data Structures & Algorithms, SQL, Git/GitHub'}
+                    </p>
+                    <p className="text-xs text-[#1F2937]">
+                      <span className="font-bold">DSA Practice:</span> {dsaCount}+ solved problems{' '}
+                      {profile?.leetcode_username ? `(LeetCode: ${profile.leetcode_username})` : '(C++ / Python)'}
+                    </p>
+                  </section>
+
+                  <section className="space-y-2.5">
+                    <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#1F2937] border-b border-[#D1D5DB] pb-0.5">
+                      Projects
+                    </h3>
+                    {featuredProjects.length === 0 ? (
+                      <p className="text-xs text-[#6B7280] italic">
+                        Add or star a project in the editor to populate your resume.
+                      </p>
+                    ) : (
+                      <div className="space-y-3">
+                        {featuredProjects.map(p => (
+                          <div key={p.id} className="space-y-0.5">
+                            <div className="flex items-baseline justify-between gap-2 text-xs">
+                              <div>
+                                <span className="font-bold text-[#111827]">{p.title}</span>{' '}
+                                <span className="text-[#4B5563] italic">
+                                  | {(p.tech_stack || []).join(', ')}
+                                </span>
+                              </div>
+                              <span className="italic text-[#4B5563] shrink-0">{p.window_label || '2026–2027'}</span>
+                            </div>
+                            <p className="text-xs text-[#1F2937] leading-relaxed pl-3">
+                              •{' '}
+                              {p.impact_summary ||
+                                'Designed, implemented, and documented end-to-end engineering project.'}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                </>
+              )}
+            </section>
+          </div>
+        </div>
       </main>
     </div>
   );

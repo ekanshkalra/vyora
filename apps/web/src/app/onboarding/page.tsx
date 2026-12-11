@@ -3,7 +3,14 @@
 import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
+import { useTheme } from '@/components/ThemeProvider';
+import { useToast } from '@/components/ui/Toast';
+import { Button } from '@/components/ui/Button';
+import { Card } from '@/components/ui/Card';
+import { FieldLabel, Input, Select } from '@/components/ui/Input';
+import { Badge } from '@/components/ui/Badge';
 import type { TargetTrack } from '@/types/database';
+import { ArrowRight, Check, Plus, Sun, Moon } from 'lucide-react';
 
 const KNOWN_SKILL_OPTIONS = [
   { tag: 'cpp_basics', label: 'C++ Basics (Variables, Loops, Functions, Arrays, Strings)' },
@@ -17,6 +24,8 @@ const KNOWN_SKILL_OPTIONS = [
 export default function OnboardingPage() {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
+  const { theme, toggleTheme } = useTheme();
+  const { toast } = useToast();
 
   const [fullName, setFullName] = useState('');
   const [college, setCollege] = useState('');
@@ -29,7 +38,7 @@ export default function OnboardingPage() {
   const [saving, setSaving] = useState(false);
 
   function toggleSkill(tag: string) {
-    setKnownSkills(prev => prev.includes(tag) ? prev.filter(s => s !== tag) : [...prev, tag]);
+    setKnownSkills(prev => (prev.includes(tag) ? prev.filter(s => s !== tag) : [...prev, tag]));
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -41,17 +50,26 @@ export default function OnboardingPage() {
       return;
     }
 
-    await supabase.from('profiles').update({
-      full_name: fullName.trim(),
-      college: college.trim(),
-      branch: branch.trim(),
-      current_year: currentYear,
-      grad_year: gradYear,
-      target_track: targetTrack,
-      daily_minutes: dailyMinutes,
-      known_skills: knownSkills,
-      onboarding_completed: true
-    }).eq('id', user.id);
+    const { error } = await supabase
+      .from('profiles')
+      .update({
+        full_name: fullName.trim(),
+        college: college.trim(),
+        branch: branch.trim(),
+        current_year: currentYear,
+        grad_year: gradYear,
+        target_track: targetTrack,
+        daily_minutes: dailyMinutes,
+        known_skills: knownSkills,
+        onboarding_completed: true
+      })
+      .eq('id', user.id);
+
+    if (error) {
+      setSaving(false);
+      toast({ title: 'Could not save setup', description: error.message, tone: 'error' });
+      return;
+    }
 
     // Auto-skip roadmap nodes matching already-known skills
     if (knownSkills.length > 0) {
@@ -62,7 +80,7 @@ export default function OnboardingPage() {
 
       if (nodes && nodes.length > 0) {
         await supabase.from('user_roadmap_progress').upsert(
-          nodes.map(n => ({
+          nodes.map((n: { id: string; roadmap_id: string }) => ({
             user_id: user.id,
             roadmap_id: n.roadmap_id,
             node_id: n.id,
@@ -73,98 +91,168 @@ export default function OnboardingPage() {
       }
     }
 
+    toast({ title: 'Workspace initialized', tone: 'success' });
     router.push('/dashboard');
     router.refresh();
   }
 
   return (
-    <main className="min-h-screen max-w-2xl mx-auto px-4 py-12">
-      <div className="glass-card rounded-2xl p-6 sm:p-8 space-y-6">
-        <div>
-          <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">VYORA Adaptive Setup</span>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-white mt-1">Tailor your roadmap in 60 seconds</h1>
-          <p className="text-sm text-slate-400 mt-1">Topics you already know are automatically marked as skipped so you start right where you left off.</p>
+    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col">
+      <header className="border-b border-[var(--border)] bg-[var(--bg-canvas)]">
+        <div className="max-w-3xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="w-7 h-7 rounded-lg bg-[var(--accent)] text-white flex items-center justify-center font-semibold text-xs">
+              V
+            </div>
+            <span className="font-semibold text-sm tracking-tight">VYORA Setup</span>
+          </div>
+          <Button type="button" variant="ghost" size="sm" onClick={toggleTheme} aria-label="Toggle theme">
+            {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+          </Button>
         </div>
+      </header>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Full Name *</label>
-              <input required value={fullName} onChange={e => setFullName(e.target.value)} placeholder="Your name" className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white" />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">College / University *</label>
-              <input required value={college} onChange={e => setCollege(e.target.value)} placeholder="e.g. PIET Panipat" className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white" />
-            </div>
+      <main className="flex-1 max-w-3xl w-full mx-auto px-4 sm:px-6 py-10">
+        <Card elevated className="p-6 sm:p-8 space-y-6 vyora-enter">
+          <div className="space-y-2 pb-5 border-b border-[var(--border)]">
+            <Badge variant="accent">Adaptive Onboarding</Badge>
+            <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+              Configure your roadmap in 60 seconds
+            </h1>
+            <p className="text-sm text-[var(--text-secondary)]">
+              Topics you already know are automatically marked as skipped so you start directly on your next milestone.
+            </p>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Branch</label>
-              <input value={branch} onChange={e => setBranch(e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white" />
+          <form onSubmit={handleSubmit} className="space-y-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <FieldLabel htmlFor="onb-name">Full Name *</FieldLabel>
+                <Input
+                  id="onb-name"
+                  required
+                  value={fullName}
+                  onChange={e => setFullName(e.target.value)}
+                  placeholder="Your name"
+                />
+              </div>
+              <div>
+                <FieldLabel htmlFor="onb-college">College / University *</FieldLabel>
+                <Input
+                  id="onb-college"
+                  required
+                  value={college}
+                  onChange={e => setCollege(e.target.value)}
+                  placeholder="e.g. PIET Panipat"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Current Year</label>
-              <select value={currentYear} onChange={e => setCurrentYear(Number(e.target.value))} className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white">
-                <option value={1}>1st Year</option>
-                <option value={2}>2nd Year</option>
-                <option value={3}>3rd Year</option>
-                <option value={4}>4th Year</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Grad Year</label>
-              <input type="number" value={gradYear} onChange={e => setGradYear(Number(e.target.value))} className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white" />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Daily Mins</label>
-              <input type="number" min={30} max={480} value={dailyMinutes} onChange={e => setDailyMinutes(Number(e.target.value))} className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white" />
-            </div>
-          </div>
 
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">Primary Career Track</label>
-            <select value={targetTrack} onChange={e => setTargetTrack(e.target.value as TargetTrack)} className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white">
-              <option value="sde_aiml">Both SDE + AI/ML (C++ First + Python)</option>
-              <option value="sde">Software Engineering (SDE)</option>
-              <option value="aiml">AI / Machine Learning</option>
-              <option value="fullstack">Full-Stack Web Engineering</option>
-              <option value="datascience">Data Science &amp; Analytics</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs text-slate-400 mb-2">Already Completed (Auto-Skip on Roadmap)</label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {KNOWN_SKILL_OPTIONS.map(sk => {
-                const active = knownSkills.includes(sk.tag);
-                return (
-                  <button
-                    key={sk.tag}
-                    type="button"
-                    onClick={() => toggleSkill(sk.tag)}
-                    className={`text-left px-3 py-2.5 rounded-xl text-xs font-medium border transition ${
-                      active
-                        ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-200'
-                        : 'bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700'
-                    }`}
-                  >
-                    {active ? '✓ ' : '+ '}{sk.label}
-                  </button>
-                );
-              })}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div>
+                <FieldLabel htmlFor="onb-branch">Branch</FieldLabel>
+                <Input id="onb-branch" value={branch} onChange={e => setBranch(e.target.value)} />
+              </div>
+              <div>
+                <FieldLabel htmlFor="onb-year">Current Year</FieldLabel>
+                <Select
+                  id="onb-year"
+                  value={currentYear}
+                  onChange={e => setCurrentYear(Number(e.target.value))}
+                >
+                  <option value={1}>1st Year</option>
+                  <option value={2}>2nd Year</option>
+                  <option value={3}>3rd Year</option>
+                  <option value={4}>4th Year</option>
+                </Select>
+              </div>
+              <div>
+                <FieldLabel htmlFor="onb-grad">Grad Year</FieldLabel>
+                <Input
+                  id="onb-grad"
+                  type="number"
+                  min={2024}
+                  max={2035}
+                  value={gradYear}
+                  onChange={e => setGradYear(Number(e.target.value))}
+                />
+              </div>
+              <div>
+                <FieldLabel htmlFor="onb-mins">Daily Mins</FieldLabel>
+                <Input
+                  id="onb-mins"
+                  type="number"
+                  min={30}
+                  max={600}
+                  value={dailyMinutes}
+                  onChange={e => setDailyMinutes(Number(e.target.value))}
+                />
+              </div>
             </div>
-          </div>
 
-          <button
-            type="submit"
-            disabled={saving}
-            className="w-full py-3 rounded-xl text-sm font-bold bg-emerald-600 hover:bg-emerald-500 text-white transition disabled:opacity-60"
-          >
-            {saving ? 'Building your VYORA workspace...' : 'Launch My VYORA Workspace →'}
-          </button>
-        </form>
-      </div>
-    </main>
+            <div>
+              <FieldLabel htmlFor="onb-track">Primary Career Track</FieldLabel>
+              <Select
+                id="onb-track"
+                value={targetTrack}
+                onChange={e => setTargetTrack(e.target.value as TargetTrack)}
+              >
+                <option value="sde_aiml">Both SDE + AI/ML (C++ First + Python)</option>
+                <option value="sde">Software Engineering (SDE)</option>
+                <option value="aiml">AI / Machine Learning</option>
+                <option value="fullstack">Full-Stack Web Engineering</option>
+                <option value="datascience">Data Science &amp; Analytics</option>
+              </Select>
+            </div>
+
+            <div className="space-y-2.5">
+              <div>
+                <div className="text-xs font-medium text-[var(--text-secondary)]">
+                  Already Completed (Auto-Skip on Roadmap)
+                </div>
+                <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                  Select foundations you have already mastered.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {KNOWN_SKILL_OPTIONS.map(sk => {
+                  const active = knownSkills.includes(sk.tag);
+                  return (
+                    <button
+                      key={sk.tag}
+                      type="button"
+                      onClick={() => toggleSkill(sk.tag)}
+                      className={`vyora-press flex items-center gap-2.5 text-left px-3 py-2.5 rounded-lg text-xs font-medium border transition-colors ${
+                        active
+                          ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--text-primary)]'
+                          : 'bg-[var(--bg-canvas)] border-[var(--border)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <span
+                        className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
+                          active
+                            ? 'bg-[var(--accent)] border-[var(--accent)] text-white'
+                            : 'border-[var(--border-strong)] text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {active ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                      </span>
+                      <span>{sk.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="pt-2 flex justify-end">
+              <Button type="submit" size="lg" loading={saving} className="w-full sm:w-auto">
+                {saving ? 'Building workspace...' : 'Launch Workspace'}
+                <ArrowRight className="w-4 h-4" />
+              </Button>
+            </div>
+          </form>
+        </Card>
+      </main>
+    </div>
   );
 }
