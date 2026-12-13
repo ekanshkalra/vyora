@@ -1,5 +1,5 @@
 // VYORA — Progress, in motion.
-// Shared TypeScript models aligned with supabase/migrations/001_schema.sql
+// Shared TypeScript models aligned with supabase/migrations/001_schema.sql and 004_security_and_pods.sql
 
 export type TargetTrack = 'sde' | 'aiml' | 'sde_aiml' | 'fullstack' | 'datascience';
 export type NodeStatus = 'not_started' | 'in_progress' | 'completed' | 'skipped';
@@ -27,6 +27,25 @@ export interface Profile {
   last_active_date: string | null;
   is_public: boolean;
   onboarding_completed: boolean;
+}
+
+// Aligned with public.public_profiles view in 004_security_and_pods.sql (excludes extension_api_key)
+export interface PublicProfile {
+  id: string;
+  handle: string;
+  full_name: string;
+  avatar_url: string;
+  college: string;
+  branch: string;
+  current_year: number;
+  grad_year: number;
+  target_track: TargetTrack;
+  known_skills: string[];
+  leetcode_username: string;
+  github_username: string;
+  streak_days: number;
+  total_study_minutes: number;
+  is_public: boolean;
 }
 
 export interface Roadmap {
@@ -134,4 +153,46 @@ export interface Opportunity {
   is_india_eligible: boolean;
   is_verified: boolean;
   tags: string[];
+}
+
+export interface UserApplication {
+  id: string;
+  user_id: string;
+  opportunity_id: string | null;
+  company: string;
+  role_title: string;
+  status: ApplicationStatus;
+  deadline_note: string;
+  notes: string;
+  updated_at: string;
+}
+
+// RPC return rows aligned with 004_security_and_pods.sql
+export interface CreateStudyPodResult {
+  id: string;
+  name: string;
+  college_tag: string;
+  invite_code: string;
+}
+
+export interface JoinPodByCodeResult {
+  pod_id: string;
+  pod_name: string;
+  already_member: boolean;
+}
+
+export interface PodMemberRow {
+  pod_id: string;
+  user_id: string;
+  role: 'leader' | 'member';
+  full_name: string | null;
+  handle: string | null;
+  streak_days: number;
+  total_study_minutes: number;
+}
+
+export interface LogFocusSessionResult {
+  streak_days: number;
+  total_study_minutes: number;
+  last_active_date: string;
 }

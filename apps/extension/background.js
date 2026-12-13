@@ -4,8 +4,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type !== 'VYORA_SYNC') return;
 
   chrome.storage.sync.get(['vyoraApiUrl', 'vyoraApiKey', 'vyoraEnabled'], async cfg => {
-    if (cfg.vyoraEnabled === false || !cfg.vyoraApiKey) return;
-    const baseUrl = (cfg.vyoraApiUrl || 'http://localhost:3000').replace(/\/$/, '');
+    if (cfg.vyoraEnabled === false || !cfg.vyoraApiKey) {
+      sendResponse({ ok: false, skipped: true });
+      return;
+    }
+    const baseUrl = (cfg.vyoraApiUrl || 'https://vyora-indol-zeta.vercel.app').replace(/\/$/, '');
 
     try {
       const res = await fetch(`${baseUrl}/api/extension/sync`, {

@@ -3,59 +3,79 @@
 @tailwind utilities;
 
 :root {
-  --bg-canvas: #111318;
-  --bg-secondary: #171A21;
-  --bg-elevated: #1D212B;
-  --bg-subtle: #14171E;
-  --border: #2A303B;
-  --border-strong: #3A4252;
-  --text-primary: #F4F5F7;
-  --text-secondary: #A1A8B5;
-  --text-muted: #747D8C;
-  --accent: #8B7CF6;
-  --accent-hover: #7B6BE8;
-  --accent-ink: #FFFFFF;
-  --accent-soft: rgba(139, 124, 246, 0.14);
-  --accent-border: rgba(139, 124, 246, 0.32);
-  --accent-secondary: #6D9EFF;
-  --accent-secondary-soft: rgba(109, 158, 255, 0.14);
-  --success: #39C98A;
-  --success-soft: rgba(57, 201, 138, 0.14);
-  --warning: #E8B65C;
-  --warning-soft: rgba(232, 182, 92, 0.14);
-  --error: #F07178;
-  --error-soft: rgba(240, 113, 120, 0.14);
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.24);
-  --shadow-popover: 0 10px 30px rgba(0, 0, 0, 0.44);
+  --bg-canvas-rgb: 11 11 10;           /* #0B0B0A */
+  --bg-subtle-rgb: 16 16 15;           /* #10100F */
+  --bg-secondary-rgb: 20 20 19;        /* #141413 */
+  --bg-elevated-rgb: 28 27 25;         /* #1C1B19 */
+  --border-rgb: 41 40 37;              /* #292825 */
+  --border-strong-rgb: 61 59 54;       /* #3D3B36 */
+  --text-primary-rgb: 243 242 238;     /* #F3F2EE */
+  --text-secondary-rgb: 167 166 160;   /* #A7A6A0 */
+  --text-muted-rgb: 143 142 136;       /* #8F8E88 */
+  --accent-rgb: 214 184 122;           /* #D6B87A Brushed Champagne */
+  --accent-hover-rgb: 227 201 147;     /* #E3C993 */
+  --accent-ink-rgb: 12 11 8;           /* #0C0B08 */
+  --accent-secondary-rgb: 139 175 212; /* #8BAFD4 Muted Steel */
+  --success-rgb: 86 184 143;           /* #56B88F Sage Jade */
+  --warning-rgb: 232 146 92;           /* #E8925C Burnt Amber */
+  --error-rgb: 229 122 128;            /* #E57A80 Dusty Crimson */
+
+  --bg-canvas: rgb(var(--bg-canvas-rgb));
+  --bg-subtle: rgb(var(--bg-subtle-rgb));
+  --bg-secondary: rgb(var(--bg-secondary-rgb));
+  --bg-elevated: rgb(var(--bg-elevated-rgb));
+  --border: rgb(var(--border-rgb));
+  --border-strong: rgb(var(--border-strong-rgb));
+  --text-primary: rgb(var(--text-primary-rgb));
+  --text-secondary: rgb(var(--text-secondary-rgb));
+  --text-muted: rgb(var(--text-muted-rgb));
+  --accent: rgb(var(--accent-rgb));
+  --accent-hover: rgb(var(--accent-hover-rgb));
+  --accent-ink: rgb(var(--accent-ink-rgb));
+  --accent-soft: rgb(var(--accent-rgb) / 0.14);
+  --accent-border: rgb(var(--accent-rgb) / 0.30);
+  --accent-secondary: rgb(var(--accent-secondary-rgb));
+  --accent-secondary-soft: rgb(var(--accent-secondary-rgb) / 0.14);
+  --success: rgb(var(--success-rgb));
+  --success-soft: rgb(var(--success-rgb) / 0.14);
+  --warning: rgb(var(--warning-rgb));
+  --warning-soft: rgb(var(--warning-rgb) / 0.14);
+  --error: rgb(var(--error-rgb));
+  --error-soft: rgb(var(--error-rgb) / 0.14);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(243, 242, 238, 0.04);
+  --shadow-elevated: 0 1px 2px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(243, 242, 238, 0.06);
+  --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.54), inset 0 1px 0 rgba(243, 242, 238, 0.06);
   --sidebar-w: 232px;
 }
 
 html.light,
 .light {
-  --bg-canvas: #F8F9FB;
-  --bg-secondary: #F1F3F7;
-  --bg-elevated: #FFFFFF;
-  --bg-subtle: #F5F7FA;
-  --border: #E2E6EE;
-  --border-strong: #CBD2DF;
-  --text-primary: #111318;
-  --text-secondary: #4D5564;
-  --text-muted: #6F7889;
-  --accent: #6E5CE6;
-  --accent-hover: #5E4CD6;
-  --accent-ink: #FFFFFF;
-  --accent-soft: rgba(110, 92, 230, 0.10);
-  --accent-border: rgba(110, 92, 230, 0.28);
-  --accent-secondary: #3B76F6;
-  --accent-secondary-soft: rgba(59, 118, 246, 0.10);
-  --success: #189962;
-  --success-soft: rgba(24, 153, 98, 0.10);
-  --warning: #B4781A;
-  --warning-soft: rgba(180, 120, 26, 0.10);
-  --error: #D64550;
-  --error-soft: rgba(214, 69, 80, 0.10);
-  --shadow-card: 0 1px 2px rgba(17, 19, 24, 0.05);
-  --shadow-popover: 0 12px 32px rgba(17, 19, 24, 0.10);
+  --bg-canvas-rgb: 247 246 242;        /* #F7F6F2 Warm Alabaster */
+  --bg-subtle-rgb: 242 240 234;        /* #F2F0EA */
+  --bg-secondary-rgb: 236 234 227;     /* #ECEAE3 Soft Stone */
+  --bg-elevated-rgb: 255 255 255;      /* #FFFFFF */
+  --border-rgb: 223 220 211;           /* #DFDCD3 */
+  --border-strong-rgb: 198 194 183;    /* #C6C2B7 */
+  --text-primary-rgb: 18 18 16;        /* #121210 */
+  --text-secondary-rgb: 77 75 69;      /* #4D4B45 */
+  --text-muted-rgb: 97 95 88;          /* #615F58 */
+  --accent-rgb: 124 90 22;             /* #7C5A16 Antique Bronze */
+  --accent-hover-rgb: 102 73 16;       /* #664910 */
+  --accent-ink-rgb: 255 255 255;       /* #FFFFFF */
+  --accent-secondary-rgb: 43 91 132;   /* #2B5B84 Deep Steel */
+  --success-rgb: 20 102 70;            /* #146646 Botanical Jade */
+  --warning-rgb: 156 70 18;            /* #9C4612 Terracotta Amber */
+  --error-rgb: 168 50 59;              /* #A8323B Oxblood Rose */
+
+  --accent-soft: rgb(var(--accent-rgb) / 0.10);
+  --accent-border: rgb(var(--accent-rgb) / 0.28);
+  --accent-secondary-soft: rgb(var(--accent-secondary-rgb) / 0.10);
+  --success-soft: rgb(var(--success-rgb) / 0.10);
+  --warning-soft: rgb(var(--warning-rgb) / 0.10);
+  --error-soft: rgb(var(--error-rgb) / 0.10);
+  --shadow-card: 0 1px 2px rgba(18, 18, 16, 0.05);
+  --shadow-elevated: 0 1px 3px rgba(18, 18, 16, 0.07);
+  --shadow-popover: 0 12px 32px rgba(18, 18, 16, 0.10);
 }
 
 html {
@@ -74,11 +94,15 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+::selection {
+  background: rgb(var(--accent-rgb) / 0.26);
+  color: var(--text-primary);
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-/* Restraint-first transitions */
 .vyora-card {
   background-color: var(--bg-secondary);
   border: 1px solid var(--border);
@@ -91,7 +115,7 @@ body {
   background-color: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: 12px;
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--shadow-elevated);
   transition: border-color 160ms ease, background-color 160ms ease;
 }
 
@@ -122,7 +146,6 @@ body {
   animation: vyoraFadeIn 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
-/* Shell offset on desktop screens when sidebar is mounted */
 @media screen and (min-width: 1024px) {
   .vyora-shell-page:has([data-vyora-sidebar]) {
     padding-left: var(--sidebar-w, 232px);
@@ -130,7 +153,6 @@ body {
   }
 }
 
-/* Range input tuned to design tokens */
 input[type='range'].vyora-range {
   -webkit-appearance: none;
   appearance: none;
@@ -169,7 +191,7 @@ input[type='range'].vyora-range::-moz-range-thumb {
 @media print {
   body {
     background: #ffffff !important;
-    color: #111318 !important;
+    color: #121210 !important;
   }
 
   .vyora-shell-page:has([data-vyora-sidebar]) {

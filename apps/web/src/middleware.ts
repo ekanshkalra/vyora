@@ -13,10 +13,6 @@ const PROTECTED_PREFIXES = [
 ];
 
 export async function middleware(request: NextRequest) {
-  if (request.headers.get('next-router-prefetch') || request.headers.get('purpose') === 'prefetch') {
-    return NextResponse.next();
-  }
-
   let response = NextResponse.next({ request });
 
   const supabase = createServerClient(
@@ -38,19 +34,37 @@ export async function middleware(request: NextRequest) {
     }
   );
 
-  const { data: { session } } = await supabase.auth.getSession();
-  const isProtected = PROTECTED_PREFIXES.some(p => request.nextUrl.pathname.startsWith(p));
+  const { pathname, search } = request.nextUrl;
+  const isProtected = PROTECTED_PREFIXES.some(p => pathname.startsWith(p));
 
-  if (isProtected && !session) {
+  const { data: { user } } = await supabase.auth.getUser();
+
+  if (isProtected && !user) {
     const url = request.nextUrl.clone();
     url.pathname = '/';
-    url.searchParams.set('next', request.nextUrl.pathname);
+    url.search = '';
+    url.searchParams.set('next', `${pathname}${search}`);
     return NextResponse.redirect(url);
+  }
+
+  if (isProtected && user && !pathname.startsWith('/onboarding') && !pathname.startsWith('/api')) {
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('onboarding_completed')
+      .eq('id', user.id)
+      .maybeSingle();
+
+    if (profile && !profile.onboarding_completed) {
+      const url = request.nextUrl.clone();
+      url.pathname = '/onboarding';
+      url.search = '';
+      return NextResponse.redirect(url);
+    }
   }
 
   return response;
 }
 
 export const config = {
-  matcher: ['/((?!_next/static|_next/image|favicon.ico|api/extension).*)']
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|icon.svg|manifest.json|api/extension).*)']
 };

@@ -9,6 +9,7 @@ import {
   useRef,
   useState
 } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
 import type { Session } from '@supabase/supabase-js';
 import { createClient } from '@/lib/supabase/client';
 import type { Profile } from '@/types/database';
@@ -38,6 +39,17 @@ interface ProfileContextValue {
   refreshProfile: (force?: boolean) => Promise<Profile | null>;
   patchProfile: (updater: Partial<Profile> | ((prev: Profile) => Profile)) => void;
 }
+
+const PROTECTED_ROUTES = [
+  '/dashboard',
+  '/onboarding',
+  '/roadmaps',
+  '/library',
+  '/dsa',
+  '/opportunities',
+  '/resume',
+  '/settings'
+];
 
 const ProfileContext = createContext<ProfileContextValue>({
   session: null,
@@ -95,6 +107,8 @@ function safeMeasure(name: string, startMark: string, endMark: string): number |
 
 export function ProfileProvider({ children }: { children: React.ReactNode }) {
   const supabase = useMemo(() => createClient(), []);
+  const pathname = usePathname();
+  const router = useRouter();
 
   const [session, setSession] = useState<Session | null>(null);
   const [identity, setIdentity] = useState<BasicIdentity | null>(null);
@@ -111,7 +125,11 @@ export function ProfileProvider({ children }: { children: React.ReactNode }) {
 
   const inFlightRef = useRef<Promise<Profile | null> | null>(null);
   const loadedUserIdRef = useRef<string | null>(null);
+  const sessionRef = useRef<Session | null>(null);
   const profileRef = useRef<Profile | null>(null);
+  const requestIdRef = useRef<number>(0);
+
+  sessionRef.current = session;
   profileRef.current = profile;
 
   const fetchProfileForUser = useCallback(
@@ -123,6 +141,7 @@ export function ProfileProvider({ children }: { children: React.ReactNode }) {
         return inFlightRef.current;
       }
 
+      const reqId = ++requestIdRef.current;
       const promise = (async (): Promise<Profile | null> => {
         setLoading(true);
         setError(null);
@@ -136,6 +155,10 @@ export function ProfileProvider({ children }: { children: React.ReactNode }) {
             )
             .eq('id', userId)
             .single();
+
+          if (reqId !== requestIdRef.current) {
+            return null;
+          }
 
           safeMark('vyora:profile-query-end');
           const queryMs = safeMeasure(
@@ -165,11 +188,15 @@ export function ProfileProvider({ children }: { children: React.ReactNode }) {
           }));
           return typed;
         } catch (err) {
-          setError(err instanceof Error ? err.message : 'Network error loading profile.');
+          if (reqId === requestIdRef.current) {
+            setError(err instanceof Error ? err.message : 'Network error loading profile.');
+          }
           return null;
         } finally {
-          setLoading(false);
-          inFlightRef.current = null;
+          if (reqId === requestIdRef.current) {
+            setLoading(false);
+            inFlightRef.current = null;
+          }
         }
       })();
 
@@ -195,6 +222,7 @@ export function ProfileProvider({ children }: { children: React.ReactNode }) {
       );
 
       setMetrics(prev => ({ ...prev, sessionResolveMs: sessionMs }));
+      sessionRef.current = initialSession;
       setSession(initialSession);
       setIdentity(extractIdentity(initialSession));
       setAuthChecked(true);
@@ -219,11 +247,16 @@ export function ProfileProvider({ children }: { children: React.ReactNode }) {
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!active) return;
+      // Avoid duplicate initial fetch on Supabase's INITIAL_SESSION emission
+      if (event === 'INITIAL_SESSION') return;
+
+      sessionRef.current = nextSession;
       setSession(nextSession);
       setIdentity(extractIdentity(nextSession));
       setAuthChecked(true);
 
       if (event === 'SIGNED_OUT' || !nextSession?.user) {
+        requestIdRef.current += 1;
         loadedUserIdRef.current = null;
         inFlightRef.current = null;
         setProfile(null);
@@ -243,13 +276,26 @@ export function ProfileProvider({ children }: { children: React.ReactNode }) {
     };
   }, [fetchProfileForUser, supabase]);
 
+  // Enforce onboarding completion globally on protected routes
+  useEffect(() => {
+    if (!authChecked || !profile) return;
+    const isProtected = PROTECTED_ROUTES.some(p => pathname.startsWith(p));
+    if (isProtected && !profile.onboarding_completed && !pathname.startsWith('/onboarding')) {
+      router.replace('/onboarding');
+    }
+  }, [authChecked, pathname, profile, router]);
+
   const refreshProfile = useCallback(
     async (force = true): Promise<Profile | null> => {
-      const userId = session?.user?.id;
+      let userId = sessionRef.current?.user?.id;
+      if (!userId) {
+        const { data: { user } } = await supabase.auth.getUser();
+        userId = user?.id;
+      }
       if (!userId) return null;
       return fetchProfileForUser(userId, force);
     },
-    [fetchProfileForUser, session?.user?.id]
+    [fetchProfileForUser, supabase]
   );
 
   const patchProfile = useCallback(

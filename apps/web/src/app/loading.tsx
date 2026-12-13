@@ -15,9 +15,9 @@ export default function Loading() {
           <Skeleton className="h-4 w-80 max-w-full" />
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border)] border border-[var(--border)] rounded-xl bg-[var(--bg-secondary)]/60">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-[var(--border)] border border-[var(--border)] rounded-xl overflow-hidden">
           {[0, 1, 2, 3].map(i => (
-            <div key={i} className="p-5 space-y-3">
+            <div key={i} className="p-5 space-y-3 bg-[var(--bg-secondary)]">
               <Skeleton className="h-3.5 w-24" />
               <Skeleton className="h-7 w-16" />
               <Skeleton className="h-1.5 w-full" />

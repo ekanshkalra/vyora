@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { useProfile } from '@/components/ProfileProvider';
@@ -16,8 +16,22 @@ import { Skeleton } from '@/components/ui/Skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/Table';
 import { useToast } from '@/components/ui/Toast';
 import { calculateNextReview } from '@/lib/sm2';
+import { safeExternalUrl } from '@/lib/url';
 import type { DsaProblem } from '@/types/database';
-import { RefreshCw, Brain, Plus, CheckCircle2, Search, Terminal, AlertCircle } from 'lucide-react';
+import {
+  RefreshCw,
+  Brain,
+  Plus,
+  CheckCircle2,
+  Search,
+  Terminal,
+  AlertCircle,
+  ExternalLink,
+  Pencil,
+  Trash2,
+  Check,
+  X
+} from 'lucide-react';
 
 const TOPICS = [
   'Arrays & Strings',
@@ -62,8 +76,30 @@ export default function DsaQueuePage() {
   const [topic, setTopic] = useState(TOPICS[0]);
   const [platform, setPlatform] = useState<DsaProblem['platform']>('leetcode');
   const [difficulty, setDifficulty] = useState<'easy' | 'medium' | 'hard'>('medium');
+  const [problemUrl, setProblemUrl] = useState('');
+  const [timeComplexity, setTimeComplexity] = useState('');
+  const [spaceComplexity, setSpaceComplexity] = useState('');
+  const [notes, setNotes] = useState('');
   const [usedHint, setUsedHint] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+
+  // Per-row review lock + inline edit/delete state
+  const [ratingIds, setRatingIds] = useState<Record<string, boolean>>({});
+  const ratingLockRef = useRef<Record<string, boolean>>({});
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<{
+    title: string;
+    topic: string;
+    platform: DsaProblem['platform'];
+    difficulty: 'easy' | 'medium' | 'hard';
+    problem_url: string;
+    time_complexity: string;
+    space_complexity: string;
+    notes: string;
+    used_hint: boolean;
+  } | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   // Table filter
   const [topicFilter, setTopicFilter] = useState('ALL');
@@ -114,43 +150,27 @@ export default function DsaQueuePage() {
     }
   }, [loadProblems, session?.user?.id]);
 
-  // BUG-03 Fix: always terminate loading, clear stale stats, handle partial & error states accurately
+  // BUG-03 Fix: persist handles ONLY after corresponding sync succeeds; always clear loading
   async function syncExternalPlatforms() {
     const userId = session?.user?.id;
     const trimmedLc = lcUser.trim();
     const trimmedGh = ghUser.trim();
 
-    setSyncing(true);
-    setSyncNotice(null);
-
     if (!trimmedLc) setLcStats(null);
     if (!trimmedGh) setGhStats(null);
 
+    if (!trimmedLc && !trimmedGh) {
+      setSyncNotice({ tone: 'warning', text: 'Enter a LeetCode or GitHub username to sync.' });
+      return;
+    }
+
+    setSyncing(true);
+    setSyncNotice(null);
+
     try {
-      if (userId) {
-        const { error: saveErr } = await supabase
-          .from('profiles')
-          .update({
-            leetcode_username: trimmedLc,
-            github_username: trimmedGh
-          })
-          .eq('id', userId);
-
-        if (saveErr) {
-          setSyncNotice({ tone: 'error', text: `Failed to save handles: ${saveErr.message}` });
-          toast({ title: 'Could not save handles', description: saveErr.message, tone: 'error' });
-          return;
-        }
-        patchProfile({ leetcode_username: trimmedLc, github_username: trimmedGh });
-      }
-
-      if (!trimmedLc && !trimmedGh) {
-        setSyncNotice({ tone: 'warning', text: 'Enter a LeetCode or GitHub username to sync.' });
-        return;
-      }
-
       const errors: string[] = [];
       const successes: string[] = [];
+      const updatesToSave: { leetcode_username?: string; github_username?: string } = {};
 
       const tasks: Promise<void>[] = [];
 
@@ -164,6 +184,7 @@ export default function DsaQueuePage() {
               errors.push(`LeetCode: ${body?.error || `HTTP ${res.status}`}`);
             } else {
               setLcStats(body);
+              updatesToSave.leetcode_username = trimmedLc;
               successes.push('LeetCode');
             }
           })()
@@ -180,6 +201,7 @@ export default function DsaQueuePage() {
               errors.push(`GitHub: ${body?.error || `HTTP ${res.status}`}`);
             } else {
               setGhStats(body);
+              updatesToSave.github_username = trimmedGh;
               successes.push('GitHub');
             }
           })()
@@ -187,6 +209,19 @@ export default function DsaQueuePage() {
       }
 
       await Promise.all(tasks);
+
+      if (userId && Object.keys(updatesToSave).length > 0) {
+        const { error: saveErr } = await supabase
+          .from('profiles')
+          .update(updatesToSave)
+          .eq('id', userId);
+
+        if (saveErr) {
+          errors.push(`Profile save failed: ${saveErr.message}`);
+        } else {
+          patchProfile(updatesToSave);
+        }
+      }
 
       if (errors.length === 0 && successes.length > 0) {
         const msg = `Synced ${successes.join(' & ')} successfully.`;
@@ -215,6 +250,13 @@ export default function DsaQueuePage() {
     const userId = session?.user?.id;
     if (!userId || !title.trim()) return;
 
+    const rawUrl = problemUrl.trim();
+    const safeUrl = rawUrl ? safeExternalUrl(rawUrl) : '';
+    if (rawUrl && !safeUrl) {
+      toast({ title: 'Invalid problem URL', description: 'Use a valid http:// or https:// URL.', tone: 'error' });
+      return;
+    }
+
     setSubmitting(true);
     try {
       const firstReview = usedHint ? calculateNextReview(3, 0, 0, 2.5) : null;
@@ -226,10 +268,14 @@ export default function DsaQueuePage() {
           platform,
           topic,
           difficulty,
+          problem_url: safeUrl || '',
+          time_complexity: timeComplexity.trim(),
+          space_complexity: spaceComplexity.trim(),
+          notes: notes.trim(),
           used_hint: usedHint,
           interval_days: firstReview?.intervalDays || 0,
           ease_factor: firstReview?.easeFactor || 2.5,
-          repetitions: 0,
+          repetitions: firstReview ? firstReview.repetitions : 0,
           next_review_at: firstReview?.nextReviewAt || null
         })
         .select()
@@ -243,9 +289,13 @@ export default function DsaQueuePage() {
       if (data) {
         setProblems(prev => [data as DsaProblem, ...prev]);
         setTitle('');
+        setProblemUrl('');
+        setTimeComplexity('');
+        setSpaceComplexity('');
+        setNotes('');
         toast({
           title: 'Problem logged',
-          description: usedHint ? 'Scheduled for SM-2 spaced repetition.' : 'Saved to problem log.',
+          description: usedHint ? 'Scheduled for SM-2 spaced repetition (3d).' : 'Saved to problem log.',
           tone: 'success'
         });
       }
@@ -255,31 +305,147 @@ export default function DsaQueuePage() {
   }
 
   async function rateReview(prob: DsaProblem, quality: 1 | 3 | 4 | 5) {
-    const next = calculateNextReview(quality, prob.repetitions, prob.interval_days, prob.ease_factor);
-    const { data, error } = await supabase
-      .from('dsa_problems')
-      .update({
-        repetitions: next.repetitions,
-        interval_days: next.intervalDays,
-        ease_factor: next.easeFactor,
-        next_review_at: next.nextReviewAt,
-        used_hint: quality < 5
-      })
-      .eq('id', prob.id)
-      .select()
-      .single();
+    if (ratingLockRef.current[prob.id] || ratingIds[prob.id]) return;
+    ratingLockRef.current[prob.id] = true;
+    setRatingIds(prev => ({ ...prev, [prob.id]: true }));
 
-    if (error) {
-      toast({ title: 'Review update failed', description: error.message, tone: 'error' });
+    try {
+      const next = calculateNextReview(quality, prob.repetitions, prob.interval_days, prob.ease_factor);
+      const isMastered = quality === 5;
+      const { data, error } = await supabase
+        .from('dsa_problems')
+        .update({
+          repetitions: isMastered ? next.repetitions : next.repetitions,
+          interval_days: next.intervalDays,
+          ease_factor: next.easeFactor,
+          next_review_at: isMastered ? null : next.nextReviewAt,
+          used_hint: !isMastered
+        })
+        .eq('id', prob.id)
+        .select()
+        .single();
+
+      if (error) {
+        toast({ title: 'Review update failed', description: error.message, tone: 'error' });
+        return;
+      }
+
+      if (data) {
+        setProblems(prev => prev.map(p => (p.id === prob.id ? (data as DsaProblem) : p)));
+        toast({
+          title: isMastered ? 'Marked as mastered' : `Rescheduled in ${next.intervalDays}d`,
+          tone: 'success'
+        });
+      }
+    } finally {
+      delete ratingLockRef.current[prob.id];
+      setRatingIds(prev => {
+        const copy = { ...prev };
+        delete copy[prob.id];
+        return copy;
+      });
+    }
+  }
+
+  function startEditProblem(prob: DsaProblem) {
+    setEditingId(prob.id);
+    setEditDraft({
+      title: prob.title,
+      topic: prob.topic,
+      platform: prob.platform,
+      difficulty: prob.difficulty,
+      problem_url: prob.problem_url || '',
+      time_complexity: prob.time_complexity || '',
+      space_complexity: prob.space_complexity || '',
+      notes: prob.notes || '',
+      used_hint: prob.used_hint
+    });
+  }
+
+  async function saveEditProblem(prob: DsaProblem) {
+    if (!editDraft || !editDraft.title.trim()) {
+      toast({ title: 'Problem title is required', tone: 'error' });
       return;
     }
 
-    if (data) {
-      setProblems(prev => prev.map(p => (p.id === prob.id ? (data as DsaProblem) : p)));
-      toast({
-        title: quality === 5 ? 'Marked as mastered' : `Rescheduled in ${next.intervalDays}d`,
-        tone: 'success'
-      });
+    const rawUrl = editDraft.problem_url.trim();
+    const safeUrl = rawUrl ? safeExternalUrl(rawUrl) : '';
+    if (rawUrl && !safeUrl) {
+      toast({ title: 'Invalid problem URL', description: 'Use a valid http:// or https:// URL.', tone: 'error' });
+      return;
+    }
+
+    setSavingEdit(true);
+    try {
+      let sm2Patch: {
+        repetitions?: number;
+        interval_days?: number;
+        ease_factor?: number;
+        next_review_at?: string | null;
+      } = {};
+
+      if (!editDraft.used_hint) {
+        sm2Patch = { repetitions: 0, interval_days: 0, next_review_at: null };
+      } else if (!prob.used_hint || !prob.next_review_at) {
+        const next = calculateNextReview(3, 0, 0, prob.ease_factor || 2.5);
+        sm2Patch = {
+          repetitions: next.repetitions,
+          interval_days: next.intervalDays,
+          ease_factor: next.easeFactor,
+          next_review_at: next.nextReviewAt
+        };
+      }
+
+      const { data, error } = await supabase
+        .from('dsa_problems')
+        .update({
+          title: editDraft.title.trim(),
+          topic: editDraft.topic,
+          platform: editDraft.platform,
+          difficulty: editDraft.difficulty,
+          problem_url: safeUrl || '',
+          time_complexity: editDraft.time_complexity.trim(),
+          space_complexity: editDraft.space_complexity.trim(),
+          notes: editDraft.notes.trim(),
+          used_hint: editDraft.used_hint,
+          ...sm2Patch
+        })
+        .eq('id', prob.id)
+        .select()
+        .single();
+
+      if (error) {
+        toast({ title: 'Could not update problem', description: error.message, tone: 'error' });
+        return;
+      }
+
+      if (data) {
+        setProblems(prev => prev.map(p => (p.id === prob.id ? (data as DsaProblem) : p)));
+        setEditingId(null);
+        setEditDraft(null);
+        toast({ title: 'Problem updated', tone: 'success' });
+      }
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  async function deleteProblem(prob: DsaProblem) {
+    setDeletingId(prob.id);
+    try {
+      const { error } = await supabase.from('dsa_problems').delete().eq('id', prob.id);
+      if (error) {
+        toast({ title: 'Could not delete problem', description: error.message, tone: 'error' });
+        return;
+      }
+      setProblems(prev => prev.filter(p => p.id !== prob.id));
+      if (editingId === prob.id) {
+        setEditingId(null);
+        setEditDraft(null);
+      }
+      toast({ title: `Deleted ${prob.title}`, tone: 'info' });
+    } finally {
+      setDeletingId(null);
     }
   }
 
@@ -408,26 +574,30 @@ export default function DsaQueuePage() {
               <div
                 className={`flex items-center gap-2 text-xs px-3 py-2 rounded-lg border ${
                   syncNotice.tone === 'error'
-                    ? 'bg-[var(--error-soft)] border-[var(--error)]/30 text-[var(--error)]'
+                    ? 'bg-[var(--error-soft)] border-error/30 text-[var(--error)]'
                     : syncNotice.tone === 'warning'
-                      ? 'bg-[var(--warning-soft)] border-[var(--warning)]/30 text-[var(--warning)]'
-                      : 'bg-[var(--success-soft)] border-[var(--success)]/30 text-[var(--success)]'
+                      ? 'bg-[var(--warning-soft)] border-warning/30 text-[var(--warning)]'
+                      : 'bg-[var(--success-soft)] border-success/30 text-[var(--success)]'
                 }`}
               >
-                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                {syncNotice.tone === 'success' ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                )}
                 <span>{syncNotice.text}</span>
               </div>
             )}
 
             {(lcStats || ghStats) && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-[var(--border)] border border-[var(--border)] rounded-lg bg-[var(--bg-secondary)]/60">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-px bg-[var(--border)] border border-[var(--border)] rounded-lg overflow-hidden">
                 {lcStats && (
                   <>
-                    <div className="p-3">
+                    <div className="p-3 bg-[var(--bg-secondary)]">
                       <div className="text-[11px] text-[var(--text-muted)]">LeetCode Total</div>
                       <div className="font-mono text-base font-semibold tabular-nums mt-0.5">{lcStats.total}</div>
                     </div>
-                    <div className="p-3">
+                    <div className="p-3 bg-[var(--bg-secondary)]">
                       <div className="text-[11px] text-[var(--text-muted)]">E / M / H</div>
                       <div className="font-mono text-xs font-semibold tabular-nums text-[var(--success)] mt-1">
                         {lcStats.easy} / {lcStats.medium} / {lcStats.hard}
@@ -437,13 +607,13 @@ export default function DsaQueuePage() {
                 )}
                 {ghStats && (
                   <>
-                    <div className="p-3">
+                    <div className="p-3 bg-[var(--bg-secondary)]">
                       <div className="text-[11px] text-[var(--text-muted)]">GitHub Repos</div>
                       <div className="font-mono text-base font-semibold tabular-nums mt-0.5">
                         {ghStats.publicRepos}
                       </div>
                     </div>
-                    <div className="p-3">
+                    <div className="p-3 bg-[var(--bg-secondary)]">
                       <div className="text-[11px] text-[var(--text-muted)]">Recent Pushes</div>
                       <div className="font-mono text-base font-semibold tabular-nums text-[var(--accent-secondary)] mt-0.5">
                         {ghStats.recentPushEvents}
@@ -472,15 +642,17 @@ export default function DsaQueuePage() {
               <Skeleton className="h-11 w-full" />
             </div>
           ) : dueReviews.length === 0 ? (
-            <div className="flex items-center gap-2.5 px-4 py-3 rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)]/40 text-xs text-[var(--text-secondary)]">
+            <div className="flex items-center gap-2.5 px-4 py-3 rounded-lg border border-[var(--border)] bg-secondary/40 text-xs text-[var(--text-secondary)]">
               <CheckCircle2 className="w-4 h-4 text-[var(--success)] shrink-0" />
               <span>
                 All caught up — no problems due right now. Flag <strong className="text-[var(--text-primary)]">Hint (SM-2)</strong> when logging a problem to schedule follow-up reviews.
               </span>
             </div>
           ) : (
-            <div className="divide-y divide-[var(--border)] border border-[var(--border)] rounded-lg bg-[var(--bg-secondary)]/50">
-              {dueReviews.map(p => (
+            <div className="divide-y divide-[var(--border)] border border-[var(--border)] rounded-lg bg-secondary/50">
+              {dueReviews.map(p => {
+                const isRating = Boolean(ratingIds[p.id]);
+                return (
                 <div key={p.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2 min-w-0">
                     <span className="text-sm font-medium text-[var(--text-primary)]">{p.title}</span>
@@ -488,21 +660,22 @@ export default function DsaQueuePage() {
                     <span className="text-xs text-[var(--text-muted)]">{p.topic}</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    <Button type="button" size="sm" variant="danger" onClick={() => rateReview(p, 1)}>
+                    <Button type="button" size="sm" variant="danger" disabled={isRating} onClick={() => rateReview(p, 1)}>
                       Again (1d)
                     </Button>
-                    <Button type="button" size="sm" variant="secondary" onClick={() => rateReview(p, 3)}>
+                    <Button type="button" size="sm" variant="secondary" disabled={isRating} onClick={() => rateReview(p, 3)}>
                       Hard
                     </Button>
-                    <Button type="button" size="sm" variant="secondary" onClick={() => rateReview(p, 4)}>
+                    <Button type="button" size="sm" variant="secondary" disabled={isRating} onClick={() => rateReview(p, 4)}>
                       Good
                     </Button>
-                    <Button type="button" size="sm" onClick={() => rateReview(p, 5)}>
+                    <Button type="button" size="sm" loading={isRating} disabled={isRating} onClick={() => rateReview(p, 5)}>
                       Mastered
                     </Button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
@@ -511,7 +684,7 @@ export default function DsaQueuePage() {
         <section className="space-y-5">
           <form
             onSubmit={addProblem}
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end p-4 rounded-xl border border-[var(--border)] bg-[var(--bg-secondary)]/40"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end p-4 rounded-xl border border-[var(--border)] bg-secondary/40"
           >
             <div className="lg:col-span-4">
               <FieldLabel htmlFor="dsa-title">Log Problem *</FieldLabel>
@@ -545,32 +718,71 @@ export default function DsaQueuePage() {
                 <option value="hard">Hard</option>
               </Select>
             </div>
-            <div className="lg:col-span-1">
-              <FieldLabel htmlFor="dsa-plat">Site</FieldLabel>
+            <div className="lg:col-span-3">
+              <FieldLabel htmlFor="dsa-plat">Platform</FieldLabel>
               <Select
                 id="dsa-plat"
                 value={platform}
                 onChange={e => setPlatform(e.target.value as DsaProblem['platform'])}
               >
-                <option value="leetcode">LC</option>
-                <option value="striver">Striver</option>
-                <option value="codeforces">CF</option>
-                <option value="gfg">GFG</option>
-                <option value="custom">Other</option>
+                <option value="leetcode">LeetCode</option>
+                <option value="striver">Striver A2Z</option>
+                <option value="codeforces">Codeforces</option>
+                <option value="gfg">GeeksforGeeks</option>
+                <option value="custom">Custom / Other</option>
               </Select>
             </div>
-            <div className="lg:col-span-2 flex items-center gap-2">
-              <label className="flex-1 h-9 px-2.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border)] flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer select-none">
+
+            <div className="lg:col-span-4">
+              <FieldLabel htmlFor="dsa-url">Problem URL</FieldLabel>
+              <Input
+                id="dsa-url"
+                type="url"
+                value={problemUrl}
+                onChange={e => setProblemUrl(e.target.value)}
+                placeholder="https://leetcode.com/problems/..."
+              />
+            </div>
+            <div className="lg:col-span-2">
+              <FieldLabel htmlFor="dsa-time">Time</FieldLabel>
+              <Input
+                id="dsa-time"
+                value={timeComplexity}
+                onChange={e => setTimeComplexity(e.target.value)}
+                placeholder="O(n)"
+              />
+            </div>
+            <div className="lg:col-span-2">
+              <FieldLabel htmlFor="dsa-space">Space</FieldLabel>
+              <Input
+                id="dsa-space"
+                value={spaceComplexity}
+                onChange={e => setSpaceComplexity(e.target.value)}
+                placeholder="O(1)"
+              />
+            </div>
+            <div className="lg:col-span-4">
+              <FieldLabel htmlFor="dsa-notes">Notes</FieldLabel>
+              <Input
+                id="dsa-notes"
+                value={notes}
+                onChange={e => setNotes(e.target.value)}
+                placeholder="Key pattern or edge cases"
+              />
+            </div>
+
+            <div className="sm:col-span-2 lg:col-span-12 flex flex-wrap items-center justify-between gap-3 pt-1">
+              <label className="h-9 px-3 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border)] inline-flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={usedHint}
                   onChange={e => setUsedHint(e.target.checked)}
                   className="accent-[var(--accent)]"
                 />
-                <span className="truncate">Hint</span>
+                <span>Used hint — schedule SM-2 review</span>
               </label>
               <Button type="submit" loading={submitting}>
-                <Plus className="w-3.5 h-3.5" /> Log
+                <Plus className="w-3.5 h-3.5" /> Log Problem
               </Button>
             </div>
           </form>
@@ -623,7 +835,7 @@ export default function DsaQueuePage() {
                 }
               />
             ) : (
-              <div className="border border-[var(--border)] rounded-xl overflow-hidden bg-[var(--bg-secondary)]/30">
+              <div className="border border-[var(--border)] rounded-xl overflow-hidden bg-secondary/30">
                 <Table>
                   <TableHeader>
                     <tr>
@@ -632,38 +844,231 @@ export default function DsaQueuePage() {
                       <TableHead>Difficulty</TableHead>
                       <TableHead>Status</TableHead>
                       <TableHead className="text-right">Next Review</TableHead>
+                      <TableHead className="text-right">Actions</TableHead>
                     </tr>
                   </TableHeader>
                   <TableBody>
-                    {filteredProblems.map(p => (
-                      <TableRow key={p.id}>
-                        <TableCell className="font-medium">
-                          <span>{p.title}</span>
-                          <span className="ml-2 font-mono text-[11px] uppercase text-[var(--text-muted)]">
-                            {p.platform}
-                          </span>
-                        </TableCell>
-                        <TableCell className="text-xs text-[var(--text-secondary)]">{p.topic}</TableCell>
-                        <TableCell>
-                          <Badge variant={difficultyBadge(p.difficulty)}>{p.difficulty}</Badge>
-                        </TableCell>
-                        <TableCell>
-                          {p.used_hint ? (
-                            <Badge variant="warning">SM-2 active</Badge>
-                          ) : (
-                            <Badge variant="success">Solved clean</Badge>
-                          )}
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-xs tabular-nums text-[var(--text-muted)]">
-                          {p.next_review_at
-                            ? new Date(p.next_review_at).toLocaleDateString('en-US', {
-                                month: 'short',
-                                day: 'numeric'
-                              })
-                            : '—'}
-                        </TableCell>
-                      </TableRow>
-                    ))}
+                    {filteredProblems.map(p => {
+                      const safeUrl = safeExternalUrl(p.problem_url);
+                      const isEditing = editingId === p.id && editDraft !== null;
+                      if (isEditing && editDraft) {
+                        return (
+                          <TableRow key={p.id}>
+                            <TableCell colSpan={6} className="bg-canvas/70">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-end py-1">
+                                <div className="lg:col-span-4">
+                                  <FieldLabel htmlFor={`edit-title-${p.id}`}>Title</FieldLabel>
+                                  <Input
+                                    id={`edit-title-${p.id}`}
+                                    value={editDraft.title}
+                                    onChange={e => setEditDraft(d => (d ? { ...d, title: e.target.value } : d))}
+                                  />
+                                </div>
+                                <div className="lg:col-span-3">
+                                  <FieldLabel htmlFor={`edit-topic-${p.id}`}>Topic</FieldLabel>
+                                  <Select
+                                    id={`edit-topic-${p.id}`}
+                                    value={editDraft.topic}
+                                    onChange={e => setEditDraft(d => (d ? { ...d, topic: e.target.value } : d))}
+                                  >
+                                    {TOPICS.map(t => (
+                                      <option key={t} value={t}>
+                                        {t}
+                                      </option>
+                                    ))}
+                                  </Select>
+                                </div>
+                                <div className="lg:col-span-2">
+                                  <FieldLabel htmlFor={`edit-diff-${p.id}`}>Difficulty</FieldLabel>
+                                  <Select
+                                    id={`edit-diff-${p.id}`}
+                                    value={editDraft.difficulty}
+                                    onChange={e =>
+                                      setEditDraft(d =>
+                                        d ? { ...d, difficulty: e.target.value as 'easy' | 'medium' | 'hard' } : d
+                                      )
+                                    }
+                                  >
+                                    <option value="easy">Easy</option>
+                                    <option value="medium">Medium</option>
+                                    <option value="hard">Hard</option>
+                                  </Select>
+                                </div>
+                                <div className="lg:col-span-3">
+                                  <FieldLabel htmlFor={`edit-plat-${p.id}`}>Platform</FieldLabel>
+                                  <Select
+                                    id={`edit-plat-${p.id}`}
+                                    value={editDraft.platform}
+                                    onChange={e =>
+                                      setEditDraft(d =>
+                                        d ? { ...d, platform: e.target.value as DsaProblem['platform'] } : d
+                                      )
+                                    }
+                                  >
+                                    <option value="leetcode">LeetCode</option>
+                                    <option value="striver">Striver A2Z</option>
+                                    <option value="codeforces">Codeforces</option>
+                                    <option value="gfg">GeeksforGeeks</option>
+                                    <option value="custom">Custom</option>
+                                  </Select>
+                                </div>
+                                <div className="lg:col-span-4">
+                                  <FieldLabel htmlFor={`edit-url-${p.id}`}>URL</FieldLabel>
+                                  <Input
+                                    id={`edit-url-${p.id}`}
+                                    type="url"
+                                    value={editDraft.problem_url}
+                                    onChange={e =>
+                                      setEditDraft(d => (d ? { ...d, problem_url: e.target.value } : d))
+                                    }
+                                  />
+                                </div>
+                                <div className="lg:col-span-2">
+                                  <FieldLabel htmlFor={`edit-time-${p.id}`}>Time</FieldLabel>
+                                  <Input
+                                    id={`edit-time-${p.id}`}
+                                    value={editDraft.time_complexity}
+                                    onChange={e =>
+                                      setEditDraft(d => (d ? { ...d, time_complexity: e.target.value } : d))
+                                    }
+                                  />
+                                </div>
+                                <div className="lg:col-span-2">
+                                  <FieldLabel htmlFor={`edit-space-${p.id}`}>Space</FieldLabel>
+                                  <Input
+                                    id={`edit-space-${p.id}`}
+                                    value={editDraft.space_complexity}
+                                    onChange={e =>
+                                      setEditDraft(d => (d ? { ...d, space_complexity: e.target.value } : d))
+                                    }
+                                  />
+                                </div>
+                                <div className="lg:col-span-4">
+                                  <FieldLabel htmlFor={`edit-notes-${p.id}`}>Notes</FieldLabel>
+                                  <Input
+                                    id={`edit-notes-${p.id}`}
+                                    value={editDraft.notes}
+                                    onChange={e => setEditDraft(d => (d ? { ...d, notes: e.target.value } : d))}
+                                  />
+                                </div>
+                                <div className="sm:col-span-2 lg:col-span-12 flex flex-wrap items-center justify-between gap-2 pt-1">
+                                  <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer select-none">
+                                    <input
+                                      type="checkbox"
+                                      checked={editDraft.used_hint}
+                                      onChange={e =>
+                                        setEditDraft(d => (d ? { ...d, used_hint: e.target.checked } : d))
+                                      }
+                                      className="accent-[var(--accent)]"
+                                    />
+                                    <span>Hint (SM-2 revision active)</span>
+                                  </label>
+                                  <div className="flex items-center gap-1.5">
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="sm"
+                                      onClick={() => {
+                                        setEditingId(null);
+                                        setEditDraft(null);
+                                      }}
+                                    >
+                                      <X className="w-3.5 h-3.5" /> Cancel
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      loading={savingEdit}
+                                      onClick={() => saveEditProblem(p)}
+                                    >
+                                      <Check className="w-3.5 h-3.5" /> Save
+                                    </Button>
+                                  </div>
+                                </div>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      }
+
+                      return (
+                        <TableRow key={p.id}>
+                          <TableCell className="font-medium">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {safeUrl ? (
+                                <a
+                                  href={safeUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 hover:text-[var(--accent)] transition-colors"
+                                >
+                                  <span>{p.title}</span>
+                                  <ExternalLink className="w-3 h-3 text-[var(--text-muted)]" />
+                                </a>
+                              ) : (
+                                <span>{p.title}</span>
+                              )}
+                              <span className="font-mono text-[11px] uppercase text-[var(--text-muted)]">
+                                {p.platform}
+                              </span>
+                            </div>
+                            {(p.time_complexity || p.space_complexity || p.notes) && (
+                              <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] text-[var(--text-muted)]">
+                                {p.time_complexity && (
+                                  <span className="font-mono">T: {p.time_complexity}</span>
+                                )}
+                                {p.space_complexity && (
+                                  <span className="font-mono">S: {p.space_complexity}</span>
+                                )}
+                                {p.notes && <span className="truncate max-w-xs">{p.notes}</span>}
+                              </div>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-xs text-[var(--text-secondary)]">{p.topic}</TableCell>
+                          <TableCell>
+                            <Badge variant={difficultyBadge(p.difficulty)}>{p.difficulty}</Badge>
+                          </TableCell>
+                          <TableCell>
+                            {p.used_hint ? (
+                              <Badge variant="warning">SM-2 active</Badge>
+                            ) : (
+                              <Badge variant="success">Solved clean</Badge>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs tabular-nums text-[var(--text-muted)]">
+                            {p.used_hint && p.next_review_at
+                              ? new Date(p.next_review_at).toLocaleDateString('en-US', {
+                                  month: 'short',
+                                  day: 'numeric'
+                                })
+                              : '—'}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <div className="inline-flex items-center gap-1">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => startEditProblem(p)}
+                                aria-label={`Edit ${p.title}`}
+                              >
+                                <Pencil className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                loading={deletingId === p.id}
+                                onClick={() => deleteProblem(p)}
+                                aria-label={`Delete ${p.title}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5 text-[var(--text-muted)] hover:text-[var(--error)]" />
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
                   </TableBody>
                 </Table>
               </div>

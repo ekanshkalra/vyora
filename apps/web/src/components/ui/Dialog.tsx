@@ -20,11 +20,17 @@ export function Dialog({
 }) {
   useEffect(() => {
     if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
     function onKey(e: KeyboardEvent) {
       if (e.key === 'Escape') onClose();
     }
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
   }, [open, onClose]);
 
   if (!open) return null;
@@ -38,11 +44,11 @@ export function Dialog({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`w-full ${maxWidth} rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-[var(--shadow-popover)] overflow-hidden vyora-enter`}
+        className={`w-full ${maxWidth} max-h-[90vh] flex flex-col rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-[var(--shadow-popover)] overflow-hidden vyora-enter`}
         onClick={e => e.stopPropagation()}
       >
         {(title || description) && (
-          <div className="px-5 py-4 border-b border-[var(--border)] flex items-start justify-between gap-4">
+          <div className="px-5 py-4 border-b border-[var(--border)] flex items-start justify-between gap-4 shrink-0">
             <div>
               {title && <h2 className="text-sm font-semibold text-[var(--text-primary)]">{title}</h2>}
               {description && <p className="text-xs text-[var(--text-secondary)] mt-0.5">{description}</p>}
@@ -57,7 +63,7 @@ export function Dialog({
             </button>
           </div>
         )}
-        <div className="p-5">{children}</div>
+        <div className="p-5 overflow-y-auto">{children}</div>
       </div>
     </div>
   );

@@ -1,5 +1,7 @@
 import type { Config } from 'tailwindcss';
 
+const withAlpha = (name: string) => `rgb(var(${name}) / <alpha-value>)`;
+
 const config: Config = {
   darkMode: 'class',
   content: ['./src/**/*.{ts,tsx}'],
@@ -10,15 +12,19 @@ const config: Config = {
         mono: ['var(--font-geist-mono)', 'ui-monospace', 'SFMono-Regular', 'monospace']
       },
       colors: {
-        canvas: 'var(--bg-canvas)',
-        secondary: 'var(--bg-secondary)',
-        elevated: 'var(--bg-elevated)',
-        border: 'var(--border)',
-        accent: 'var(--accent)',
-        'accent-secondary': 'var(--accent-secondary)',
-        success: 'var(--success)',
-        warning: 'var(--warning)',
-        error: 'var(--error)'
+        canvas: withAlpha('--bg-canvas-rgb'),
+        subtle: withAlpha('--bg-subtle-rgb'),
+        secondary: withAlpha('--bg-secondary-rgb'),
+        elevated: withAlpha('--bg-elevated-rgb'),
+        border: withAlpha('--border-rgb'),
+        'border-strong': withAlpha('--border-strong-rgb'),
+        accent: withAlpha('--accent-rgb'),
+        'accent-hover': withAlpha('--accent-hover-rgb'),
+        'accent-ink': withAlpha('--accent-ink-rgb'),
+        'accent-secondary': withAlpha('--accent-secondary-rgb'),
+        success: withAlpha('--success-rgb'),
+        warning: withAlpha('--warning-rgb'),
+        error: withAlpha('--error-rgb')
       }
     }
   },

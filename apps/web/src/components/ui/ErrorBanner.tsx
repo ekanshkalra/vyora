@@ -15,7 +15,7 @@ export function ErrorBanner({
   return (
     <div
       role="alert"
-      className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-lg bg-[var(--error-soft)] border border-[var(--error)]/30 text-xs"
+      className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-lg bg-[var(--error-soft)] border border-error/30 text-xs"
     >
       <div className="flex items-start gap-2.5 min-w-0">
         <AlertCircle className="w-4 h-4 text-[var(--error)] shrink-0 mt-0.5" />

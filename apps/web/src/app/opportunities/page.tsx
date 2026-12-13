@@ -15,16 +15,32 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { useToast } from '@/components/ui/Toast';
-import type { Opportunity } from '@/types/database';
-import { ExternalLink, Users, Plus, Check, Compass, Copy, MapPin } from 'lucide-react';
+import type {
+  ApplicationStatus,
+  Opportunity,
+  PodMemberRow,
+  UserApplication
+} from '@/types/database';
+import { safeExternalUrl } from '@/lib/url';
+import { ExternalLink, Users, Plus, Check, Compass, Copy, MapPin, Trash2 } from 'lucide-react';
 
 interface PodSummary {
   id: string;
   name: string;
   college_tag: string;
   invite_code: string;
-  members: { full_name: string; handle: string; streak_days: number; total_study_minutes: number }[];
+  members: PodMemberRow[];
 }
+
+const APPLICATION_STATUSES: { value: ApplicationStatus; label: string }[] = [
+  { value: 'interested', label: 'Interested' },
+  { value: 'preparing', label: 'Preparing' },
+  { value: 'applied', label: 'Applied' },
+  { value: 'assessment', label: 'Assessment' },
+  { value: 'interview', label: 'Interview' },
+  { value: 'offer', label: 'Offer' },
+  { value: 'closed', label: 'Closed' }
+];
 
 export default function OpportunitiesAndPodsPage() {
   const router = useRouter();
@@ -33,12 +49,15 @@ export default function OpportunitiesAndPodsPage() {
   const { toast } = useToast();
 
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [radarError, setRadarError] = useState<string | null>(null);
+  const [appsError, setAppsError] = useState<string | null>(null);
+  const [podsError, setPodsError] = useState<string | null>(null);
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
+  const [applications, setApplications] = useState<UserApplication[]>([]);
   const [onlyMyYear, setOnlyMyYear] = useState(true);
   const [catFilter, setCatFilter] = useState('ALL');
-  const [trackedIds, setTrackedIds] = useState<Record<string, boolean>>({});
   const [trackingId, setTrackingId] = useState<string | null>(null);
+  const [updatingAppId, setUpdatingAppId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'radar' | 'pods'>('radar');
 
   // Pods state
@@ -56,12 +75,22 @@ export default function OpportunitiesAndPodsPage() {
     }
   }, [authChecked, router, session?.user]);
 
+  const trackedIds = useMemo(() => {
+    const map: Record<string, boolean> = {};
+    for (const a of applications) {
+      if (a.opportunity_id) map[a.opportunity_id] = true;
+    }
+    return map;
+  }, [applications]);
+
   const loadData = useCallback(async () => {
     const userId = session?.user?.id;
     if (!userId) return;
 
     setLoading(true);
-    setLoadError(null);
+    setRadarError(null);
+    setAppsError(null);
+    setPodsError(null);
 
     try {
       const [
@@ -70,61 +99,65 @@ export default function OpportunitiesAndPodsPage() {
         { data: memberships, error: memErr }
       ] = await Promise.all([
         supabase.from('opportunities').select('*').eq('is_verified', true).order('created_at', { ascending: false }),
-        supabase.from('user_applications').select('opportunity_id').eq('user_id', userId),
+        supabase
+          .from('user_applications')
+          .select('*')
+          .eq('user_id', userId)
+          .order('updated_at', { ascending: false }),
         supabase
           .from('pod_members')
           .select('pod_id, study_pods(id, name, college_tag, invite_code)')
           .eq('user_id', userId)
       ]);
 
-      const firstErr = oppsErr || appsErr || memErr;
-      if (firstErr) {
-        setLoadError(firstErr.message || 'Failed to load opportunities and pods.');
-        return;
+      if (oppsErr) {
+        setRadarError(oppsErr.message || 'Failed to load verified opportunities.');
+      } else {
+        setOpportunities((opps || []) as Opportunity[]);
       }
 
-      setOpportunities((opps || []) as Opportunity[]);
-      const tMap: Record<string, boolean> = {};
-      (apps || []).forEach((a: { opportunity_id: string | null }) => {
-        if (a.opportunity_id) tMap[a.opportunity_id] = true;
-      });
-      setTrackedIds(tMap);
-
-      // Single batched pod_members query instead of N+1 sequential queries (BUG-06 fix)
-      const podMetaList = (memberships || [])
-        .map((m: any) => m.study_pods)
-        .filter(Boolean) as { id: string; name: string; college_tag: string; invite_code: string }[];
-
-      if (podMetaList.length === 0) {
-        setPods([]);
+      if (appsErr) {
+        setAppsError(appsErr.message || 'Failed to load tracked applications.');
       } else {
-        const podIds = podMetaList.map(p => p.id);
-        const { data: allMembers, error: allMemErr } = await supabase
-          .from('pod_members')
-          .select('pod_id, profiles(full_name, handle, streak_days, total_study_minutes)')
-          .in('pod_id', podIds);
+        setApplications((apps || []) as UserApplication[]);
+      }
 
-        if (allMemErr) {
-          setLoadError(allMemErr.message);
-          return;
+      if (memErr) {
+        setPodsError(memErr.message || 'Failed to load accountability pods.');
+      } else {
+        const podMetaList = (memberships || [])
+          .map((m: { study_pods: unknown }) => m.study_pods)
+          .filter(Boolean) as { id: string; name: string; college_tag: string; invite_code: string }[];
+
+        if (podMetaList.length === 0) {
+          setPods([]);
+        } else {
+          const podIds = podMetaList.map(p => p.id);
+          const { data: allMembers, error: allMemErr } = await supabase.rpc('get_pod_members', {
+            p_pod_ids: podIds
+          });
+
+          if (allMemErr) {
+            setPodsError(allMemErr.message || 'Failed to load pod roster.');
+          } else {
+            const membersByPod: Record<string, PodMemberRow[]> = {};
+            for (const row of (allMembers || []) as PodMemberRow[]) {
+              if (!membersByPod[row.pod_id]) membersByPod[row.pod_id] = [];
+              membersByPod[row.pod_id].push(row);
+            }
+
+            setPods(
+              podMetaList.map(pod => ({
+                ...pod,
+                members: membersByPod[pod.id] || []
+              }))
+            );
+          }
         }
-
-        const membersByPod: Record<string, PodSummary['members']> = {};
-        for (const row of (allMembers || []) as any[]) {
-          if (!row.profiles) continue;
-          if (!membersByPod[row.pod_id]) membersByPod[row.pod_id] = [];
-          membersByPod[row.pod_id].push(row.profiles);
-        }
-
-        setPods(
-          podMetaList.map(pod => ({
-            ...pod,
-            members: membersByPod[pod.id] || []
-          }))
-        );
       }
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Network error loading opportunities.');
+      const msg = err instanceof Error ? err.message : 'Network error loading opportunities.';
+      setRadarError(msg);
     } finally {
       setLoading(false);
     }
@@ -144,69 +177,107 @@ export default function OpportunitiesAndPodsPage() {
     try {
       const { data: existing } = await supabase
         .from('user_applications')
-        .select('id')
+        .select('*')
         .eq('user_id', userId)
         .eq('opportunity_id', opp.id)
         .maybeSingle();
 
       if (existing) {
-        setTrackedIds(prev => ({ ...prev, [opp.id]: true }));
+        setApplications(prev =>
+          prev.some(a => a.id === existing.id) ? prev : [existing as UserApplication, ...prev]
+        );
         return;
       }
 
-      const { error } = await supabase.from('user_applications').insert({
-        user_id: userId,
-        opportunity_id: opp.id,
-        company: opp.company,
-        role_title: opp.role_title,
-        status: 'interested'
-      });
+      const { data, error } = await supabase
+        .from('user_applications')
+        .insert({
+          user_id: userId,
+          opportunity_id: opp.id,
+          company: opp.company,
+          role_title: opp.role_title,
+          status: 'interested'
+        })
+        .select()
+        .single();
 
       if (error) {
         toast({ title: 'Could not track opportunity', description: error.message, tone: 'error' });
         return;
       }
 
-      setTrackedIds(prev => ({ ...prev, [opp.id]: true }));
+      if (data) {
+        setApplications(prev => [data as UserApplication, ...prev]);
+      }
       toast({ title: `Tracked ${opp.company}`, description: opp.role_title, tone: 'success' });
     } finally {
       setTrackingId(null);
     }
   }
 
+  async function updateApplicationStatus(app: UserApplication, status: ApplicationStatus) {
+    setUpdatingAppId(app.id);
+    try {
+      const { data, error } = await supabase
+        .from('user_applications')
+        .update({ status, updated_at: new Date().toISOString() })
+        .eq('id', app.id)
+        .select()
+        .single();
+
+      if (error) {
+        toast({ title: 'Status update failed', description: error.message, tone: 'error' });
+        return;
+      }
+
+      if (data) {
+        setApplications(prev => prev.map(a => (a.id === app.id ? (data as UserApplication) : a)));
+        toast({ title: `${app.company} marked as ${status}`, tone: 'success' });
+      }
+    } finally {
+      setUpdatingAppId(null);
+    }
+  }
+
+  async function untrackApplication(app: UserApplication) {
+    setUpdatingAppId(app.id);
+    try {
+      const { error } = await supabase.from('user_applications').delete().eq('id', app.id);
+      if (error) {
+        toast({ title: 'Could not remove application', description: error.message, tone: 'error' });
+        return;
+      }
+      setApplications(prev => prev.filter(a => a.id !== app.id));
+      toast({ title: `Removed ${app.company} from tracked applications`, tone: 'info' });
+    } finally {
+      setUpdatingAppId(null);
+    }
+  }
+
   async function createPod(e: React.FormEvent) {
     e.preventDefault();
-    const userId = session?.user?.id;
-    if (!userId || !podName.trim()) return;
+    if (!session?.user?.id || !podName.trim()) return;
     setCreatingPod(true);
 
     try {
-      const { data: pod, error } = await supabase
-        .from('study_pods')
-        .insert({
-          name: podName.trim(),
-          created_by: userId
-        })
-        .select()
-        .single();
+      const { data, error } = await supabase.rpc('create_study_pod', {
+        p_name: podName.trim(),
+        p_college_tag: profile?.college || ''
+      });
 
       if (error) {
         toast({ title: 'Could not create pod', description: error.message, tone: 'error' });
         return;
       }
 
-      if (pod) {
-        const { error: memErr } = await supabase
-          .from('pod_members')
-          .insert({ pod_id: pod.id, user_id: userId, role: 'leader' });
-        if (memErr) {
-          toast({ title: 'Pod created, failed to join as leader', description: memErr.message, tone: 'error' });
-          return;
-        }
-        setPodName('');
-        toast({ title: `Created ${pod.name}`, description: `Invite code: ${pod.invite_code}`, tone: 'success' });
-        await loadData();
-      }
+      const created = Array.isArray(data) ? data[0] : data;
+      setPodName('');
+      toast({
+        title: `Created ${created?.name || podName.trim()}`,
+        description: created?.invite_code ? `Invite code: ${created.invite_code}` : undefined,
+        tone: 'success'
+      });
+      await loadData();
     } finally {
       setCreatingPod(false);
     }
@@ -214,44 +285,33 @@ export default function OpportunitiesAndPodsPage() {
 
   async function joinPod(e: React.FormEvent) {
     e.preventDefault();
-    const userId = session?.user?.id;
-    if (!userId || !inviteCode.trim()) return;
+    if (!session?.user?.id || !inviteCode.trim()) return;
     setJoiningPod(true);
 
     try {
-      const { data: pod, error: findErr } = await supabase
-        .from('study_pods')
-        .select('id, name')
-        .eq('invite_code', inviteCode.trim().toUpperCase())
-        .maybeSingle();
-
-      if (findErr) {
-        toast({ title: 'Lookup failed', description: findErr.message, tone: 'error' });
-        return;
-      }
-
-      if (!pod) {
-        toast({ title: 'Pod not found', description: 'Check the 8-character invite code.', tone: 'error' });
-        return;
-      }
-
-      const { error } = await supabase.from('pod_members').insert({
-        pod_id: pod.id,
-        user_id: userId,
-        role: 'member'
+      const { data, error } = await supabase.rpc('join_pod_by_code', {
+        p_invite_code: inviteCode.trim().toUpperCase()
       });
 
       if (error) {
-        if (error.code === '23505') {
-          toast({ title: `Already in ${pod.name}`, tone: 'info' });
+        const msg = error.message.toUpperCase();
+        if (msg.includes('POD_NOT_FOUND')) {
+          toast({ title: 'Pod not found', description: 'Check the 8-character invite code.', tone: 'error' });
+        } else if (msg.includes('POD_FULL')) {
+          toast({ title: 'Pod is full', description: 'This study pod has reached its member limit.', tone: 'error' });
         } else {
           toast({ title: 'Could not join pod', description: error.message, tone: 'error' });
         }
         return;
       }
 
+      const joined = Array.isArray(data) ? data[0] : data;
       setInviteCode('');
-      toast({ title: `Joined ${pod.name}`, tone: 'success' });
+      if (joined?.already_member) {
+        toast({ title: `Already in ${joined.pod_name}`, tone: 'info' });
+      } else {
+        toast({ title: `Joined ${joined?.pod_name || 'study pod'}`, tone: 'success' });
+      }
       await loadData();
     } finally {
       setJoiningPod(false);
@@ -298,143 +358,219 @@ export default function OpportunitiesAndPodsPage() {
           }
         />
 
-        {loadError && (
-          <ErrorBanner title="Could not load opportunities & pods" message={loadError} onRetry={loadData} />
-        )}
-
         {activeTab === 'radar' ? (
-          <section className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <label className="inline-flex items-center gap-2 h-9 px-3 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border)] text-xs font-medium text-[var(--text-secondary)] cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={onlyMyYear}
-                    onChange={e => setOnlyMyYear(e.target.checked)}
-                    className="accent-[var(--accent)]"
-                  />
-                  <span>Eligible for Year {userYear} only</span>
-                </label>
-                <div className="w-44">
-                  <Select
-                    aria-label="Filter category"
-                    value={catFilter}
-                    onChange={e => setCatFilter(e.target.value)}
-                  >
-                    <option value="ALL">All categories</option>
-                    <option value="internship">Internships</option>
-                    <option value="nptel">NPTEL Courses</option>
-                    <option value="gsoc">GSoC / Open Source</option>
-                    <option value="hackathon">Hackathons</option>
-                    <option value="fellowship">Fellowships</option>
-                  </Select>
+          <section className="space-y-6">
+            {radarError && (
+              <ErrorBanner title="Could not load opportunities" message={radarError} onRetry={loadData} />
+            )}
+
+            {appsError && (
+              <ErrorBanner title="Could not load tracked applications" message={appsError} onRetry={loadData} />
+            )}
+
+            {applications.length > 0 && (
+              <div className="space-y-2.5 pb-6 border-b border-[var(--border)]">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-[var(--text-primary)]">Tracked Applications</h2>
+                  <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
+                    {applications.length} tracked
+                  </span>
+                </div>
+                <div className="border border-[var(--border)] rounded-xl overflow-hidden bg-secondary/30">
+                  <Table>
+                    <TableHeader>
+                      <tr>
+                        <TableHead>Company</TableHead>
+                        <TableHead>Role</TableHead>
+                        <TableHead className="w-44">Status</TableHead>
+                        <TableHead className="w-20 text-right">Remove</TableHead>
+                      </tr>
+                    </TableHeader>
+                    <TableBody>
+                      {applications.map(app => (
+                        <TableRow key={app.id}>
+                          <TableCell className="font-medium text-xs text-[var(--text-primary)]">
+                            {app.company}
+                          </TableCell>
+                          <TableCell className="text-xs text-[var(--text-secondary)]">
+                            {app.role_title}
+                          </TableCell>
+                          <TableCell>
+                            <Select
+                              aria-label={`Application status for ${app.company}`}
+                              value={app.status}
+                              disabled={updatingAppId === app.id}
+                              onChange={e => updateApplicationStatus(app, e.target.value as ApplicationStatus)}
+                            >
+                              {APPLICATION_STATUSES.map(st => (
+                                <option key={st.value} value={st.value}>
+                                  {st.label}
+                                </option>
+                              ))}
+                            </Select>
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              disabled={updatingAppId === app.id}
+                              onClick={() => untrackApplication(app)}
+                              aria-label={`Untrack ${app.company}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5 text-[var(--text-muted)] hover:text-[var(--error)]" />
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
                 </div>
               </div>
-
-              <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
-                Showing {visibleOpps.length} of {opportunities.length} verified
-              </span>
-            </div>
-
-            {loading ? (
-              <div className="space-y-3">
-                {[0, 1, 2, 3, 4].map(i => (
-                  <Skeleton key={i} className="h-16 w-full" />
-                ))}
-              </div>
-            ) : !loadError && visibleOpps.length === 0 ? (
-              <EmptyState
-                icon={Compass}
-                title="No matching opportunities"
-                description="Try unchecking the graduation year filter or switching back to All categories."
-                action={
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => {
-                      setOnlyMyYear(false);
-                      setCatFilter('ALL');
-                    }}
-                  >
-                    Show all verified listings
-                  </Button>
-                }
-              />
-            ) : (
-              <div className="divide-y divide-[var(--border)] border-y border-[var(--border)]">
-                {visibleOpps.map(opp => {
-                  const isTracked = Boolean(trackedIds[opp.id]);
-                  return (
-                    <article
-                      key={opp.id}
-                      className="py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-[var(--bg-secondary)]/40 px-2 -mx-2 rounded-lg transition-colors"
-                    >
-                      <div className="min-w-0 flex-1 space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Badge variant={opp.category === 'nptel' ? 'info' : 'accent'}>
-                            {opp.category.toUpperCase()}
-                          </Badge>
-                          <h3 className="text-sm font-semibold text-[var(--text-primary)]">{opp.company}</h3>
-                          <span className="text-xs text-[var(--text-secondary)]">· {opp.role_title}</span>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-muted)]">
-                          <span className="inline-flex items-center gap-1">
-                            <MapPin className="w-3.5 h-3.5" /> {opp.location}
-                          </span>
-                          <span className="font-mono tabular-nums">
-                            Years {(opp.eligible_years || []).join(', ')}
-                          </span>
-                          {opp.tags && opp.tags.length > 0 && (
-                            <span className="flex flex-wrap gap-1.5">
-                              {opp.tags.slice(0, 3).map(t => (
-                                <Badge key={t} variant="neutral">
-                                  {t}
-                                </Badge>
-                              ))}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-3 shrink-0">
-                        <a
-                          href={opp.apply_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent)] hover:underline"
-                        >
-                          Official Portal <ExternalLink className="w-3.5 h-3.5" />
-                        </a>
-
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant={isTracked ? 'secondary' : 'primary'}
-                          loading={trackingId === opp.id}
-                          disabled={isTracked}
-                          onClick={() => trackOpportunity(opp)}
-                        >
-                          {isTracked ? (
-                            <>
-                              <Check className="w-3.5 h-3.5 text-[var(--success)]" /> Tracked
-                            </>
-                          ) : (
-                            <>
-                              <Plus className="w-3.5 h-3.5" /> Track
-                            </>
-                          )}
-                        </Button>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
             )}
+
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-2 h-9 px-3 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border)] text-xs font-medium text-[var(--text-secondary)] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={onlyMyYear}
+                      onChange={e => setOnlyMyYear(e.target.checked)}
+                      className="accent-[var(--accent)]"
+                    />
+                    <span>Eligible for Year {userYear} only</span>
+                  </label>
+                  <div className="w-44">
+                    <Select
+                      aria-label="Filter category"
+                      value={catFilter}
+                      onChange={e => setCatFilter(e.target.value)}
+                    >
+                      <option value="ALL">All categories</option>
+                      <option value="internship">Internships</option>
+                      <option value="nptel">NPTEL Courses</option>
+                      <option value="gsoc">GSoC / Open Source</option>
+                      <option value="hackathon">Hackathons</option>
+                      <option value="fellowship">Fellowships</option>
+                    </Select>
+                  </div>
+                </div>
+
+                <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
+                  Showing {visibleOpps.length} of {opportunities.length} verified
+                </span>
+              </div>
+
+              {loading ? (
+                <div className="space-y-3">
+                  {[0, 1, 2, 3, 4].map(i => (
+                    <Skeleton key={i} className="h-16 w-full" />
+                  ))}
+                </div>
+              ) : !radarError && visibleOpps.length === 0 ? (
+                <EmptyState
+                  icon={Compass}
+                  title="No matching opportunities"
+                  description="Try unchecking the graduation year filter or switching back to All categories."
+                  action={
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setOnlyMyYear(false);
+                        setCatFilter('ALL');
+                      }}
+                    >
+                      Show all verified listings
+                    </Button>
+                  }
+                />
+              ) : (
+                <div className="divide-y divide-[var(--border)] border-y border-[var(--border)]">
+                  {visibleOpps.map(opp => {
+                    const isTracked = Boolean(trackedIds[opp.id]);
+                    const safeApplyUrl = safeExternalUrl(opp.apply_url);
+                    return (
+                      <article
+                        key={opp.id}
+                        className="py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-secondary/40 px-2 -mx-2 rounded-lg transition-colors"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge variant={opp.category === 'nptel' ? 'info' : 'accent'}>
+                              {opp.category.toUpperCase()}
+                            </Badge>
+                            <h3 className="text-sm font-semibold text-[var(--text-primary)]">{opp.company}</h3>
+                            <span className="text-xs text-[var(--text-secondary)]">· {opp.role_title}</span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-muted)]">
+                            <span className="inline-flex items-center gap-1">
+                              <MapPin className="w-3.5 h-3.5" /> {opp.location}
+                            </span>
+                            <span className="font-mono tabular-nums">
+                              Years {(opp.eligible_years || []).join(', ')}
+                            </span>
+                            {opp.tags && opp.tags.length > 0 && (
+                              <span className="flex flex-wrap gap-1.5">
+                                {opp.tags.slice(0, 3).map(t => (
+                                  <Badge key={t} variant="neutral">
+                                    {t}
+                                  </Badge>
+                                ))}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-3 shrink-0">
+                          {safeApplyUrl ? (
+                            <a
+                              href={safeApplyUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent)] hover:underline"
+                            >
+                              Official Portal <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                          ) : (
+                            <span className="text-xs text-[var(--text-muted)]">URL unavailable</span>
+                          )}
+
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={isTracked ? 'secondary' : 'primary'}
+                            loading={trackingId === opp.id}
+                            disabled={isTracked}
+                            onClick={() => trackOpportunity(opp)}
+                          >
+                            {isTracked ? (
+                              <>
+                                <Check className="w-3.5 h-3.5 text-[var(--success)]" /> Tracked
+                              </>
+                            ) : (
+                              <>
+                                <Plus className="w-3.5 h-3.5" /> Track
+                              </>
+                            )}
+                          </Button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </section>
         ) : (
           <section className="space-y-6">
+            {podsError && (
+              <ErrorBanner title="Could not load accountability pods" message={podsError} onRetry={loadData} />
+            )}
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pb-6 border-b border-[var(--border)]">
               <div className="space-y-2.5">
                 <div>
@@ -504,7 +640,7 @@ export default function OpportunitiesAndPodsPage() {
                       </Button>
                     </div>
 
-                    <div className="border border-[var(--border)] rounded-xl overflow-hidden bg-[var(--bg-secondary)]/30">
+                    <div className="border border-[var(--border)] rounded-xl overflow-hidden bg-secondary/30">
                       <Table>
                         <TableHeader>
                           <tr>
@@ -517,20 +653,28 @@ export default function OpportunitiesAndPodsPage() {
                         <TableBody>
                           {[...pod.members]
                             .sort((a, b) => b.streak_days - a.streak_days)
-                            .map((m, idx) => (
-                              <TableRow key={m.handle}>
-                                <TableCell className="font-mono text-xs text-[var(--text-muted)]">#{idx + 1}</TableCell>
-                                <TableCell className="text-xs font-medium">
-                                  {m.full_name || `@${m.handle}`}
-                                </TableCell>
-                                <TableCell className="text-right font-mono text-xs tabular-nums">
-                                  <Badge variant="warning">{m.streak_days}d</Badge>
-                                </TableCell>
-                                <TableCell className="text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
-                                  {(m.total_study_minutes / 60).toFixed(1)}h
-                                </TableCell>
-                              </TableRow>
-                            ))}
+                            .map((m, idx) => {
+                              const displayName =
+                                m.full_name?.trim() && m.full_name !== 'Private member'
+                                  ? m.full_name
+                                  : m.handle && m.handle !== 'private'
+                                    ? `@${m.handle}`
+                                    : 'Private member';
+                              return (
+                                <TableRow key={`${pod.id}-${m.user_id || idx}`}>
+                                  <TableCell className="font-mono text-xs text-[var(--text-muted)]">#{idx + 1}</TableCell>
+                                  <TableCell className="text-xs font-medium">
+                                    {displayName}
+                                  </TableCell>
+                                  <TableCell className="text-right font-mono text-xs tabular-nums">
+                                    <Badge variant="warning">{m.streak_days}d</Badge>
+                                  </TableCell>
+                                  <TableCell className="text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
+                                    {(m.total_study_minutes / 60).toFixed(1)}h
+                                  </TableCell>
+                                </TableRow>
+                              );
+                            })}
                         </TableBody>
                       </Table>
                     </div>

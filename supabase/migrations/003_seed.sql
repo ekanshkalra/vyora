@@ -1,5 +1,5 @@
 -- VYORA — Progress, in motion.
--- Migration 003: Verified Resources, Official Tracks & India Opportunity Radar Seed
+-- Migration 003: Verified Resources, Official Tracks & India Opportunity Radar Seed (Idempotent)
 
 -- 1. Verified Official Resources Catalog
 INSERT INTO public.resources (slug, title, url, category, shelf, resource_type, priority, total_units, unit_label, description, is_public)
@@ -61,14 +61,28 @@ FROM rm, (VALUES
   (10, 'AI/ML Foundation', 'ML App Deployment & Intro to LLMs', 'Scikit-learn pipelines, Streamlit/FastAPI deployment, Hugging Face LLMs.', 'ml_deploy', 22.0, 1, ARRAY['streamlit-docs', 'fastapi-docs', 'hf-llm', 'fastai']),
   (11, 'Internship Prep', 'Core CS (DBMS, OS, CN) & Portfolio Polish', 'ACID, threads/deadlocks, HTTP/TCP, hackathon or open-source PR.', 'core_cs', 24.0, 1, ARRAY['sqlbolt', 'github-skills']),
   (12, 'Internship Prep', 'Resume, Timed Mocks & India Applications', '1-page ATS resume, 45-min mock rounds, STAR behavioral prep & applications.', 'interview_prep', 20.0, 1, ARRAY['leetcode', 'neetcode'])
-) AS v(m, phase, title, descr, tag, hrs, ord, slugs);
+) AS v(m, phase, title, descr, tag, hrs, ord, slugs)
+WHERE NOT EXISTS (
+  SELECT 1 FROM public.roadmap_nodes rn
+  WHERE rn.roadmap_id = rm.id
+    AND rn.month_index = v.m
+    AND rn.sort_order = v.ord
+    AND rn.title = v.title
+);
 
 -- 3. India Eligibility-Filtered Opportunity Radar Seed
 INSERT INTO public.opportunities (company, role_title, category, eligible_years, location, apply_url, is_india_eligible, is_verified, tags)
-VALUES
+SELECT v.company, v.role_title, v.category, v.eligible_years, v.location, v.apply_url, v.is_india_eligible, v.is_verified, v.tags
+FROM (VALUES
   ('IIT Madras (NPTEL)', 'Python for Data Science (4 Weeks · 2 Credits)', 'nptel', ARRAY[1, 2, 3, 4]::SMALLINT[], 'Online (India)', 'https://nptel.ac.in/courses/106106212', TRUE, TRUE, ARRAY['Python', 'Data Science', 'Free Audit']),
   ('Google', 'STEP / SWE Intern & Student Researcher (India)', 'internship', ARRAY[2, 3]::SMALLINT[], 'Bengaluru / Hyderabad / Gurgaon', 'https://careers.google.com/', TRUE, TRUE, ARRAY['SDE', 'AI/ML', 'DSA']),
   ('Microsoft', 'Software Engineering & Explore Internships (India)', 'internship', ARRAY[2, 3]::SMALLINT[], 'Hyderabad / Bengaluru / Noida', 'https://careers.microsoft.com/', TRUE, TRUE, ARRAY['SDE', 'C++', 'Pre-Final Year']),
   ('Amazon', 'University SDE Intern (India)', 'internship', ARRAY[3, 4]::SMALLINT[], 'Bengaluru / Hyderabad / Gurugram', 'https://www.amazon.jobs/', TRUE, TRUE, ARRAY['SDE', 'DSA', '6-Month']),
   ('Apple', 'Software & Applied AI Internships (India)', 'internship', ARRAY[3, 4]::SMALLINT[], 'Bengaluru / Hyderabad', 'https://jobs.apple.com/', TRUE, TRUE, ARRAY['Systems', 'AI/ML']),
-  ('Google Summer of Code', 'Open Source Contributor Program', 'gsoc', ARRAY[1, 2, 3, 4]::SMALLINT[], 'Remote (Global)', 'https://summerofcode.withgoogle.com/', TRUE, TRUE, ARRAY['Open Source', 'Stipend', '1st Year Friendly']);
+  ('Google Summer of Code', 'Open Source Contributor Program', 'gsoc', ARRAY[1, 2, 3, 4]::SMALLINT[], 'Remote (Global)', 'https://summerofcode.withgoogle.com/', TRUE, TRUE, ARRAY['Open Source', 'Stipend', '1st Year Friendly'])
+) AS v(company, role_title, category, eligible_years, location, apply_url, is_india_eligible, is_verified, tags)
+WHERE NOT EXISTS (
+  SELECT 1 FROM public.opportunities o
+  WHERE o.company = v.company
+    AND o.role_title = v.role_title
+);

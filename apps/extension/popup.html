@@ -4,26 +4,35 @@
   <meta charset="UTF-8">
   <title>VYORA Sync</title>
   <style>
-    body { width: 300px; margin: 0; padding: 14px; background: #070b14; color: #e2e8f0; font: 13px/1.4 Inter, system-ui, sans-serif; }
-    h1 { margin: 0 0 2px; font-size: 16px; color: #fff; }
-    .sub { font-size: 11px; color: #34d399; margin-bottom: 12px; }
-    label { display: block; font-size: 11px; color: #94a3b8; margin: 8px 0 4px; }
-    input[type=text], input[type=url] { width: 100%; box-sizing: border-box; padding: 7px 9px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #fff; font-size: 12px; }
-    .row { display: flex; align-items: center; justify-content: space-between; margin: 10px 0; }
-    button { width: 100%; padding: 8px; border-radius: 8px; border: 0; background: #059669; color: #fff; font-weight: 700; cursor: pointer; }
-    button:hover { background: #10b981; }
-    .status { margin-top: 10px; padding: 8px; border-radius: 8px; background: #0f172a; border: 1px solid #1e293b; font-size: 11px; color: #94a3b8; }
+    body { width: 300px; margin: 0; padding: 14px; background: #0B0B0A; color: #F3F2EE; font: 13px/1.4 Inter, system-ui, sans-serif; }
+    h1 { margin: 0 0 2px; font-size: 16px; color: #F3F2EE; letter-spacing: -0.02em; }
+    .sub { font-size: 11px; color: #D6B87A; margin-bottom: 12px; }
+    label { display: block; font-size: 11px; color: #8F8E88; margin: 8px 0 4px; }
+    input[type=text], input[type=password], input[type=url] { width: 100%; box-sizing: border-box; padding: 7px 9px; border-radius: 8px; border: 1px solid #292825; background: #141413; color: #F3F2EE; font-size: 12px; }
+    input[type=text]:focus, input[type=password]:focus, input[type=url]:focus { outline: none; border-color: #D6B87A; }
+    .key-wrap { position: relative; }
+    .key-wrap input { padding-right: 52px; }
+    .toggle-btn { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: auto; padding: 2px 7px; border-radius: 5px; border: 1px solid #292825; background: #1C1B19; color: #8F8E88; font-size: 10px; font-weight: 600; cursor: pointer; }
+    .toggle-btn:hover { color: #F3F2EE; border-color: #3D3B36; background: #1C1B19; }
+    .row { display: flex; align-items: center; justify-content: space-between; margin: 10px 0; font-size: 12px; }
+    input[type=checkbox] { accent-color: #D6B87A; cursor: pointer; }
+    button#saveBtn { width: 100%; padding: 8px; border-radius: 8px; border: 0; background: #D6B87A; color: #0C0B08; font-weight: 700; cursor: pointer; }
+    button#saveBtn:hover { background: #E3C993; }
+    .status { margin-top: 10px; padding: 8px; border-radius: 8px; background: #141413; border: 1px solid #292825; font-size: 11px; color: #8F8E88; }
   </style>
 </head>
 <body>
   <h1>VYORA</h1>
   <div class="sub">Progress, in motion.</div>
 
-  <label>VYORA App URL</label>
-  <input id="apiUrl" type="url" placeholder="https://your-vyora.vercel.app">
+  <label for="apiUrl">VYORA App URL</label>
+  <input id="apiUrl" type="url" placeholder="https://vyora-indol-zeta.vercel.app">
 
-  <label>Extension API Key (from Dashboard)</label>
-  <input id="apiKey" type="text" placeholder="Paste your 48-char key">
+  <label for="apiKey">Extension API Key (from Dashboard)</label>
+  <div class="key-wrap">
+    <input id="apiKey" type="password" placeholder="Paste your 48-char key">
+    <button id="toggleKeyBtn" type="button" class="toggle-btn" aria-label="Show API key">Show</button>
+  </div>
 
   <div class="row">
     <span>Auto-Sync YouTube &amp; Docs</span>

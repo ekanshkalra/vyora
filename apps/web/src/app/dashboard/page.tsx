@@ -8,13 +8,14 @@ import { useProfile } from '@/components/ProfileProvider';
 import { Navbar } from '@/components/Navbar';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Badge } from '@/components/ui/Badge';
-import { Button } from '@/components/ui/Button';
+import { Button, buttonVariants } from '@/components/ui/Button';
 import { ProgressBar } from '@/components/ui/ProgressBar';
 import { SegmentedTabs } from '@/components/ui/Tabs';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { useToast } from '@/components/ui/Toast';
+import { safeExternalUrl } from '@/lib/url';
 import {
   ResponsiveContainer,
   BarChart,
@@ -135,16 +136,22 @@ export default function DashboardPage() {
   const [resProg, setResProg] = useState<ResourceProgressRow[]>([]);
   const [history, setHistory] = useState<ResourceHistoryRow[]>([]);
   const [sessions, setSessions] = useState<StudySessionRow[]>([]);
+  const [lastExtensionSync, setLastExtensionSync] = useState<string | null>(null);
 
   const [trackFilter, setTrackFilter] = useState<TrackFilter>('all');
   const [copiedKey, setCopiedKey] = useState(false);
 
-  // Focus Sprint Timer with completion latch (fixes BUG-01 duplicate writes)
+  // Deadline-based Focus Sprint Timer with completion guard (prevents drift and duplicate writes)
   const [presetMins, setPresetMins] = useState<number>(25);
   const [secondsLeft, setSecondsLeft] = useState<number>(25 * 60);
   const [timerRunning, setTimerRunning] = useState(false);
   const [savingSprint, setSavingSprint] = useState(false);
-  const sprintCompletionLatchRef = useRef(false);
+  const deadlineRef = useRef<number | null>(null);
+  const completingSprintRef = useRef(false);
+  const activePresetMinsRef = useRef<number>(25);
+  const logStudyMinutesRef = useRef<(minutesToLog: number) => Promise<void>>(async () => {});
+
+  activePresetMinsRef.current = presetMins;
 
   useEffect(() => {
     if (authChecked && !session?.user) {
@@ -175,13 +182,15 @@ export default function DashboardPage() {
         officialRoadmapRes,
         resourceProgressRes,
         resourceHistoryRes,
+        extensionHistoryRes,
         dsaSolvedRes,
         studySessionsRes
       ] = await Promise.all([
         supabase
           .from('user_roadmap_progress')
-          .select('roadmap_id, node_id, status')
-          .eq('user_id', userId),
+          .select('roadmap_id, node_id, status, updated_at')
+          .eq('user_id', userId)
+          .order('updated_at', { ascending: false }),
         supabase
           .from('roadmaps')
           .select('id')
@@ -201,6 +210,14 @@ export default function DashboardPage() {
           .eq('user_id', userId)
           .order('created_at', { ascending: false })
           .limit(8),
+        supabase
+          .from('resource_history')
+          .select('created_at')
+          .eq('user_id', userId)
+          .eq('source', 'extension')
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
         supabase.from('dsa_problems').select('id', { count: 'exact', head: true }).eq('user_id', userId),
         supabase
           .from('study_sessions')
@@ -214,6 +231,7 @@ export default function DashboardPage() {
         officialRoadmapRes.error ||
         resourceProgressRes.error ||
         resourceHistoryRes.error ||
+        extensionHistoryRes.error ||
         dsaSolvedRes.error ||
         studySessionsRes.error;
 
@@ -257,6 +275,7 @@ export default function DashboardPage() {
       setCompletedNodes(activeCompleted);
       setResProg((resourceProgressRes.data || []) as ResourceProgressRow[]);
       setHistory((resourceHistoryRes.data || []) as ResourceHistoryRow[]);
+      setLastExtensionSync(extensionHistoryRes.data?.created_at || null);
       setDsaCount(dsaSolvedRes.count || 0);
       setSessions((studySessionsRes.data || []) as StudySessionRow[]);
     } catch (err) {
@@ -272,27 +291,13 @@ export default function DashboardPage() {
     }
   }, [loadDashboardData, session?.user?.id]);
 
-  // Timer tick — sets completion latch exactly once when hitting 0
-  useEffect(() => {
-    if (!timerRunning) return;
-    const id = window.setInterval(() => {
-      setSecondsLeft(prev => {
-        if (prev <= 1) {
-          sprintCompletionLatchRef.current = true;
-          window.clearInterval(id);
-          setTimerRunning(false);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [timerRunning]);
-
   const logStudyMinutes = useCallback(
     async (minutesToLog: number) => {
       const userId = session?.user?.id;
-      if (!userId || minutesToLog < 1) return;
+      if (!userId || minutesToLog < 1) {
+        completingSprintRef.current = false;
+        return;
+      }
 
       setSavingSprint(true);
       const now = new Date();
@@ -300,63 +305,67 @@ export default function DashboardPage() {
       const todayKey = toLocalDateKey(now);
 
       try {
-        const { error: insertErr } = await supabase.from('study_sessions').insert({
-          user_id: userId,
-          track_label: 'Focus Sprint',
-          duration_minutes: minutesToLog,
-          logged_at: nowIso
+        const { data, error: rpcErr } = await supabase.rpc('log_focus_session', {
+          p_duration_minutes: minutesToLog,
+          p_local_date: todayKey,
+          p_track_label: 'Focus Sprint'
         });
 
-        if (insertErr) {
-          toast({ title: 'Could not log focus session', description: insertErr.message, tone: 'error' });
+        if (rpcErr) {
+          toast({ title: 'Could not log focus session', description: rpcErr.message, tone: 'error' });
           return;
         }
 
-        const currentMinutes = profile?.total_study_minutes || 0;
-        const nextTotal = currentMinutes + minutesToLog;
-
-        const { error: profErr } = await supabase
-          .from('profiles')
-          .update({
-            total_study_minutes: nextTotal,
-            last_active_date: todayKey
-          })
-          .eq('id', userId);
-
-        if (profErr) {
-          toast({
-            title: 'Session saved, profile update failed',
-            description: profErr.message,
-            tone: 'error'
-          });
-        } else {
+        const updatedRow = Array.isArray(data) ? data[0] : data;
+        if (updatedRow) {
           patchProfile(prev => ({
             ...prev,
-            total_study_minutes: nextTotal,
-            last_active_date: todayKey
+            streak_days: updatedRow.streak_days,
+            total_study_minutes: updatedRow.total_study_minutes,
+            last_active_date: updatedRow.last_active_date
           }));
-          toast({
-            title: `${minutesToLog}m focus session logged`,
-            description: 'Added to your Study Cadence and total focus time.',
-            tone: 'success'
-          });
         }
 
         setSessions(prev => [...prev, { duration_minutes: minutesToLog, logged_at: nowIso }]);
+        toast({
+          title: `${minutesToLog}m focus session logged`,
+          description: 'Added to your Study Cadence, focus total, and streak.',
+          tone: 'success'
+        });
       } finally {
+        completingSprintRef.current = false;
         setSavingSprint(false);
       }
     },
-    [patchProfile, profile?.total_study_minutes, session?.user?.id, supabase, toast]
+    [patchProfile, session?.user?.id, supabase, toast]
   );
 
-  // Trigger DB write strictly once when sprintCompletionLatchRef is latched
+  logStudyMinutesRef.current = logStudyMinutes;
+
+  // Deadline-driven tick — zero side effects inside state updater functions
   useEffect(() => {
-    if (secondsLeft === 0 && !timerRunning && sprintCompletionLatchRef.current) {
-      sprintCompletionLatchRef.current = false;
-      logStudyMinutes(presetMins);
-    }
-  }, [logStudyMinutes, presetMins, secondsLeft, timerRunning]);
+    if (!timerRunning || !deadlineRef.current) return;
+
+    const id = window.setInterval(() => {
+      const deadline = deadlineRef.current;
+      if (!deadline) return;
+      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      if (remaining <= 0) {
+        window.clearInterval(id);
+        deadlineRef.current = null;
+        setSecondsLeft(0);
+        setTimerRunning(false);
+        if (!completingSprintRef.current) {
+          completingSprintRef.current = true;
+          void logStudyMinutesRef.current(activePresetMinsRef.current);
+        }
+      } else {
+        setSecondsLeft(prev => (prev === remaining ? prev : remaining));
+      }
+    }, 250);
+
+    return () => window.clearInterval(id);
+  }, [timerRunning]);
 
   async function copyExtensionKey() {
     if (!profile?.extension_api_key) return;
@@ -371,23 +380,43 @@ export default function DashboardPage() {
   }
 
   function selectPreset(mins: number) {
-    sprintCompletionLatchRef.current = false;
+    deadlineRef.current = null;
+    completingSprintRef.current = false;
     setTimerRunning(false);
     setPresetMins(mins);
     setSecondsLeft(mins * 60);
   }
 
   function resetTimer() {
-    sprintCompletionLatchRef.current = false;
+    deadlineRef.current = null;
+    completingSprintRef.current = false;
     setTimerRunning(false);
     setSecondsLeft(presetMins * 60);
+  }
+
+  function toggleTimer() {
+    if (timerRunning) {
+      const remaining = deadlineRef.current
+        ? Math.max(0, Math.ceil((deadlineRef.current - Date.now()) / 1000))
+        : secondsLeft;
+      deadlineRef.current = null;
+      setTimerRunning(false);
+      setSecondsLeft(remaining);
+      return;
+    }
+
+    const baseSecs = secondsLeft === 0 ? presetMins * 60 : secondsLeft;
+    completingSprintRef.current = false;
+    if (secondsLeft === 0) setSecondsLeft(baseSecs);
+    deadlineRef.current = Date.now() + baseSecs * 1000;
+    setTimerRunning(true);
   }
 
   const totalStudyHrs = ((profile?.total_study_minutes || 0) / 60).toFixed(1);
   const milestonePct = totalNodes > 0 ? Math.min(100, Math.round((completedNodes / totalNodes) * 100)) : 0;
   const dsaPct = Math.min(100, Math.round((dsaCount / 185) * 100));
 
-  const { cadenceData, cadenceTotalHrs, minutesByDate } = useMemo(() => {
+  const { cadenceData, cadenceTotalHrs, cadenceTotalMins, minutesByDate } = useMemo(() => {
     const map: Record<string, number> = {};
     for (const s of sessions) {
       const key = toLocalDateKey(new Date(s.logged_at));
@@ -418,6 +447,7 @@ export default function DashboardPage() {
     return {
       cadenceData: list,
       cadenceTotalHrs: (totalMins / 60).toFixed(1),
+      cadenceTotalMins: totalMins,
       minutesByDate: map
     };
   }, [sessions]);
@@ -487,18 +517,17 @@ export default function DashboardPage() {
           actions={
             <>
               {profile?.handle && (
-                <Link href={`/u/${profile.handle}`}>
-                  <Button type="button" variant="secondary">
-                    Public Profile
-                    <ArrowUpRight className="w-3.5 h-3.5" />
-                  </Button>
+                <Link
+                  href={`/u/${profile.handle}`}
+                  className={buttonVariants({ variant: 'secondary', size: 'md' })}
+                >
+                  Public Profile
+                  <ArrowUpRight className="w-3.5 h-3.5" />
                 </Link>
               )}
-              <Link href="/roadmaps">
-                <Button type="button">
-                  Open Roadmap
-                  <ArrowUpRight className="w-3.5 h-3.5" />
-                </Button>
+              <Link href="/roadmaps" className={buttonVariants({ variant: 'primary', size: 'md' })}>
+                Open Roadmap
+                <ArrowUpRight className="w-3.5 h-3.5" />
               </Link>
             </>
           }
@@ -520,12 +549,12 @@ export default function DashboardPage() {
           />
         )}
 
-        {/* Compact Hairline-Separated Metric Strip (NOT 4 Equal Cards) */}
+        {/* Compact Hairline-Separated Metric Strip (gap-px grid works cleanly at 1, 2, and 4 cols) */}
         <section
           aria-label="Key progress statistics"
-          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border)] border border-[var(--border)] rounded-xl bg-[var(--bg-secondary)]/60 overflow-hidden"
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-[var(--border)] border border-[var(--border)] rounded-xl overflow-hidden"
         >
-          <Link href="/roadmaps" className="p-4 sm:p-5 hover:bg-[var(--bg-elevated)]/60 transition-colors flex flex-col justify-between gap-2.5">
+          <Link href="/roadmaps" className="p-4 sm:p-5 bg-[var(--bg-secondary)] hover:bg-[var(--bg-elevated)] transition-colors flex flex-col justify-between gap-2.5">
             <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
               <span>Roadmap Milestones</span>
               <ArrowUpRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
@@ -544,7 +573,7 @@ export default function DashboardPage() {
             <ProgressBar value={dataLoading ? 0 : milestonePct} tone="success" height="xs" />
           </Link>
 
-          <Link href="/dsa" className="p-4 sm:p-5 hover:bg-[var(--bg-elevated)]/60 transition-colors flex flex-col justify-between gap-2.5">
+          <Link href="/dsa" className="p-4 sm:p-5 bg-[var(--bg-secondary)] hover:bg-[var(--bg-elevated)] transition-colors flex flex-col justify-between gap-2.5">
             <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
               <span>DSA Solved</span>
               <ArrowUpRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
@@ -563,7 +592,7 @@ export default function DashboardPage() {
             <ProgressBar value={dataLoading ? 0 : dsaPct} tone="accent" height="xs" />
           </Link>
 
-          <div className="p-4 sm:p-5 flex flex-col justify-between gap-2.5">
+          <div className="p-4 sm:p-5 bg-[var(--bg-secondary)] flex flex-col justify-between gap-2.5">
             <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
               <span>Focus Time</span>
               <Badge variant="warning">
@@ -580,10 +609,16 @@ export default function DashboardPage() {
             </div>
           </div>
 
-          <div className="p-4 sm:p-5 flex flex-col justify-between gap-2.5">
+          <div className="p-4 sm:p-5 bg-[var(--bg-secondary)] flex flex-col justify-between gap-2.5">
             <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
               <span>Extension Sync</span>
-              <Badge variant="success">Ready</Badge>
+              {!profile?.extension_api_key ? (
+                <Badge variant="neutral">Not synced</Badge>
+              ) : lastExtensionSync ? (
+                <Badge variant="success">Synced</Badge>
+              ) : (
+                <Badge variant="warning">Configured</Badge>
+              )}
             </div>
             {profileLoading && !profile ? (
               <Skeleton className="h-6 w-full" />
@@ -624,7 +659,7 @@ export default function DashboardPage() {
                 </div>
                 <div className="text-right">
                   <span className="font-mono text-base font-semibold tabular-nums text-[var(--text-primary)]">
-                    {dataLoading ? '—' : `${cadenceTotalHrs}h`}
+                    {dataLoading ? '—' : cadenceTotalMins > 0 && cadenceTotalMins < 6 ? `${cadenceTotalMins}m` : `${cadenceTotalHrs}h`}
                   </span>
                   <span className="block text-[11px] text-[var(--text-muted)]">14-day total</span>
                 </div>
@@ -632,7 +667,7 @@ export default function DashboardPage() {
 
               {dataLoading ? (
                 <Skeleton className="h-52 w-full" />
-              ) : Number(cadenceTotalHrs) === 0 ? (
+              ) : cadenceTotalMins === 0 ? (
                 <EmptyState
                   icon={Timer}
                   title="No focus sessions logged in the last 14 days"
@@ -641,7 +676,7 @@ export default function DashboardPage() {
               ) : (
                 <div className="h-52 w-full pt-2">
                   <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={cadenceData} margin={{ top: 8, right: 4, left: -24, bottom: 0 }}>
+                    <BarChart data={cadenceData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                       <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
                       <XAxis
                         dataKey="axisLabel"
@@ -650,6 +685,7 @@ export default function DashboardPage() {
                         tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
                       />
                       <YAxis
+                        width={32}
                         tickLine={false}
                         axisLine={false}
                         tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
@@ -703,10 +739,8 @@ export default function DashboardPage() {
                       : 'Switch filter tabs or open another track in Library.'
                   }
                   action={
-                    <Link href="/library">
-                      <Button type="button" variant="secondary" size="sm">
-                        Open Library <ArrowUpRight className="w-3.5 h-3.5" />
-                      </Button>
+                    <Link href="/library" className={buttonVariants({ variant: 'secondary', size: 'sm' })}>
+                      Open Library <ArrowUpRight className="w-3.5 h-3.5" />
                     </Link>
                   }
                 />
@@ -714,14 +748,9 @@ export default function DashboardPage() {
                 <div className="divide-y divide-[var(--border)] border-y border-[var(--border)]">
                   {filteredTracks.slice(0, 6).map((row, idx) => {
                     const res = unwrapResource(row.resources);
-                    return (
-                      <a
-                        key={res?.id || idx}
-                        href={res?.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="group py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[var(--bg-secondary)]/50 px-2 -mx-2 rounded-lg transition-colors"
-                      >
+                    const safeUrl = safeExternalUrl(res?.url);
+                    const content = (
+                      <>
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="flex items-center gap-2">
                             <Badge variant="neutral">{res?.resource_type || 'track'}</Badge>
@@ -743,9 +772,30 @@ export default function DashboardPage() {
                           <span className="font-mono text-xs tabular-nums text-[var(--text-secondary)] w-9 text-right">
                             {row.progress_pct}%
                           </span>
-                          <ArrowUpRight className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--text-primary)] shrink-0" />
+                          {safeUrl && (
+                            <ArrowUpRight className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--text-primary)] shrink-0" />
+                          )}
                         </div>
+                      </>
+                    );
+
+                    return safeUrl ? (
+                      <a
+                        key={res?.id || idx}
+                        href={safeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="group py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-secondary/50 px-2 -mx-2 rounded-lg transition-colors"
+                      >
+                        {content}
                       </a>
+                    ) : (
+                      <div
+                        key={res?.id || idx}
+                        className="group py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-2 -mx-2 rounded-lg"
+                      >
+                        {content}
+                      </div>
                     );
                   })}
                 </div>
@@ -846,13 +896,7 @@ export default function DashboardPage() {
                     type="button"
                     size="sm"
                     loading={savingSprint}
-                    onClick={() => {
-                      if (secondsLeft === 0) {
-                        sprintCompletionLatchRef.current = false;
-                        setSecondsLeft(presetMins * 60);
-                      }
-                      setTimerRunning(r => !r);
-                    }}
+                    onClick={toggleTimer}
                   >
                     {timerRunning ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                     {timerRunning ? 'Pause' : secondsLeft < presetMins * 60 && secondsLeft > 0 ? 'Resume' : 'Start'}

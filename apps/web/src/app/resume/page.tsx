@@ -14,8 +14,9 @@ import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { useToast } from '@/components/ui/Toast';
 import { generateAtsLatex } from '@/lib/resumeLatex';
+import { safeExternalUrl } from '@/lib/url';
 import type { PortfolioProject } from '@/types/database';
-import { Download, Printer, Plus, Trash2, Star, FolderGit2 } from 'lucide-react';
+import { Download, Printer, Plus, Trash2, Star, FolderGit2, ExternalLink } from 'lucide-react';
 
 export default function ResumeBuilderPage() {
   const router = useRouter();
@@ -33,8 +34,14 @@ export default function ResumeBuilderPage() {
   const [windowLabel, setWindowLabel] = useState('2026–2027');
   const [stack, setStack] = useState('C++, OOP, STL');
   const [repoUrl, setRepoUrl] = useState('');
+  const [demoUrl, setDemoUrl] = useState('');
   const [impact, setImpact] = useState('');
   const [saving, setSaving] = useState(false);
+  const [originHost, setOriginHost] = useState('');
+
+  useEffect(() => {
+    setOriginHost(window.location.host);
+  }, []);
 
   useEffect(() => {
     if (authChecked && !session?.user) {
@@ -77,6 +84,21 @@ export default function ResumeBuilderPage() {
     e.preventDefault();
     const userId = session?.user?.id;
     if (!userId || !title.trim()) return;
+
+    const rawRepo = repoUrl.trim();
+    const rawDemo = demoUrl.trim();
+    const safeRepo = rawRepo ? safeExternalUrl(rawRepo) : '';
+    const safeDemo = rawDemo ? safeExternalUrl(rawDemo) : '';
+
+    if (rawRepo && !safeRepo) {
+      toast({ title: 'Invalid GitHub URL', description: 'Use a valid http:// or https:// URL.', tone: 'error' });
+      return;
+    }
+    if (rawDemo && !safeDemo) {
+      toast({ title: 'Invalid Demo URL', description: 'Use a valid http:// or https:// URL.', tone: 'error' });
+      return;
+    }
+
     setSaving(true);
     try {
       const { data, error } = await supabase
@@ -89,7 +111,8 @@ export default function ResumeBuilderPage() {
             .split(',')
             .map(s => s.trim())
             .filter(Boolean),
-          repo_url: repoUrl.trim(),
+          repo_url: safeRepo || '',
+          demo_url: safeDemo || '',
           impact_summary: impact.trim(),
           is_featured: true
         })
@@ -105,6 +128,7 @@ export default function ResumeBuilderPage() {
         setProjects(prev => [data as PortfolioProject, ...prev]);
         setTitle('');
         setRepoUrl('');
+        setDemoUrl('');
         setImpact('');
         toast({ title: 'Project added to resume', tone: 'success' });
       }
@@ -149,7 +173,7 @@ export default function ResumeBuilderPage() {
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     toast({ title: 'Exported LaTeX resume (.tex)', tone: 'success' });
   }
 
@@ -232,15 +256,27 @@ export default function ResumeBuilderPage() {
                   />
                 </div>
 
-                <div>
-                  <FieldLabel htmlFor="res-repo">GitHub Repo URL</FieldLabel>
-                  <Input
-                    id="res-repo"
-                    type="url"
-                    value={repoUrl}
-                    onChange={e => setRepoUrl(e.target.value)}
-                    placeholder="https://github.com/..."
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <FieldLabel htmlFor="res-repo">GitHub Repo URL</FieldLabel>
+                    <Input
+                      id="res-repo"
+                      type="url"
+                      value={repoUrl}
+                      onChange={e => setRepoUrl(e.target.value)}
+                      placeholder="https://github.com/..."
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel htmlFor="res-demo">Live Demo URL</FieldLabel>
+                    <Input
+                      id="res-demo"
+                      type="url"
+                      value={demoUrl}
+                      onChange={e => setDemoUrl(e.target.value)}
+                      placeholder="https://..."
+                    />
+                  </div>
                 </div>
 
                 <div>
@@ -346,7 +382,9 @@ export default function ResumeBuilderPage() {
                       {profile?.college || 'College / University'} · {profile?.branch || 'Computer Science'} (Class of{' '}
                       {profile?.grad_year || 2030})
                       {profile?.github_username ? ` · github.com/${profile.github_username}` : ''}
-                      {profile?.handle ? ` · vyora.app/u/${profile.handle}` : ''}
+                      {profile?.handle
+                        ? ` · ${originHost ? `${originHost}/u/${profile.handle}` : `/u/${profile.handle}`}`
+                        : ''}
                     </p>
                   </header>
 
@@ -389,14 +427,45 @@ export default function ResumeBuilderPage() {
                       </p>
                     ) : (
                       <div className="space-y-3">
-                        {featuredProjects.map(p => (
+                        {featuredProjects.map(p => {
+                          const safeRepo = safeExternalUrl(p.repo_url);
+                          const safeDemo = safeExternalUrl(p.demo_url);
+                          return (
                           <div key={p.id} className="space-y-0.5">
                             <div className="flex items-baseline justify-between gap-2 text-xs">
-                              <div>
-                                <span className="font-bold text-[#111827]">{p.title}</span>{' '}
-                                <span className="text-[#4B5563] italic">
-                                  | {(p.tech_stack || []).join(', ')}
-                                </span>
+                              <div className="flex flex-wrap items-baseline gap-1.5">
+                                <span className="font-bold text-[#111827]">{p.title}</span>
+                                {p.tech_stack && p.tech_stack.length > 0 && (
+                                  <span className="text-[#4B5563] italic">
+                                    | {p.tech_stack.join(', ')}
+                                  </span>
+                                )}
+                                {(safeRepo || safeDemo) && (
+                                  <span className="inline-flex items-center gap-2 ml-1 text-[11px] font-normal text-[#374151]">
+                                    {safeRepo && (
+                                      <a
+                                        href={safeRepo}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-0.5 underline hover:text-[#111827]"
+                                      >
+                                        GitHub
+                                        <ExternalLink className="w-2.5 h-2.5 print:hidden" />
+                                      </a>
+                                    )}
+                                    {safeDemo && (
+                                      <a
+                                        href={safeDemo}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-0.5 underline hover:text-[#111827]"
+                                      >
+                                        Live
+                                        <ExternalLink className="w-2.5 h-2.5 print:hidden" />
+                                      </a>
+                                    )}
+                                  </span>
+                                )}
                               </div>
                               <span className="italic text-[#4B5563] shrink-0">{p.window_label || '2026–2027'}</span>
                             </div>
@@ -406,7 +475,8 @@ export default function ResumeBuilderPage() {
                                 'Designed, implemented, and documented end-to-end engineering project.'}
                             </p>
                           </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </section>

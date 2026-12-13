@@ -93,6 +93,7 @@ export function Navbar({ handle, streakDays, pageActions }: NavbarProps) {
   } = useProfile();
 
   const [collapsed, setCollapsed] = useState(false);
+  const collapsedRef = useRef(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -113,6 +114,7 @@ export function Navbar({ handle, streakDays, pageActions }: NavbarProps) {
   useEffect(() => {
     try {
       const savedCollapsed = localStorage.getItem('vyora-sidebar-collapsed') === 'true';
+      collapsedRef.current = savedCollapsed;
       setCollapsed(savedCollapsed);
       document.documentElement.style.setProperty('--sidebar-w', savedCollapsed ? '68px' : '232px');
     } catch {
@@ -121,16 +123,15 @@ export function Navbar({ handle, streakDays, pageActions }: NavbarProps) {
   }, []);
 
   const toggleCollapsed = useCallback(() => {
-    setCollapsed(prev => {
-      const next = !prev;
-      try {
-        localStorage.setItem('vyora-sidebar-collapsed', String(next));
-      } catch {
-        // Ignore storage errors
-      }
-      document.documentElement.style.setProperty('--sidebar-w', next ? '68px' : '232px');
-      return next;
-    });
+    const next = !collapsedRef.current;
+    collapsedRef.current = next;
+    setCollapsed(next);
+    try {
+      localStorage.setItem('vyora-sidebar-collapsed', String(next));
+    } catch {
+      // Ignore storage errors
+    }
+    document.documentElement.style.setProperty('--sidebar-w', next ? '68px' : '232px');
   }, []);
 
   const handleSignOut = useCallback(async () => {
@@ -275,7 +276,7 @@ export function Navbar({ handle, streakDays, pageActions }: NavbarProps) {
           >
             {!collapsed && (
               <Link href="/dashboard" className="flex items-center gap-2.5 min-w-0">
-                <div className="w-7 h-7 rounded-lg bg-[var(--accent)] text-white flex items-center justify-center font-semibold text-xs shrink-0">
+                <div className="w-7 h-7 rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] flex items-center justify-center font-semibold text-xs shrink-0">
                   V
                 </div>
                 <div className="min-w-0 leading-tight">
@@ -317,7 +318,7 @@ export function Navbar({ handle, streakDays, pageActions }: NavbarProps) {
                       } ${
                         active
                           ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border)]'
-                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]/60 border border-transparent'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-elevated/60 border border-transparent'
                       }`}
                     >
                       {active && !collapsed && (
@@ -363,26 +364,26 @@ export function Navbar({ handle, streakDays, pageActions }: NavbarProps) {
               collapsed ? 'flex-col gap-1 py-2 px-1' : 'justify-between gap-2 px-2.5 py-2'
             }`}
           >
-            <Link
-              href={resolvedHandle ? `/u/${resolvedHandle}` : '/settings'}
-              title={resolvedHandle ? `View /u/${resolvedHandle}` : 'Account settings'}
-              className="flex items-center gap-2 min-w-0 hover:opacity-85 transition-opacity"
-            >
-              <div className="w-6 h-6 rounded-md bg-[var(--accent-soft)] border border-[var(--accent-border)] flex items-center justify-center text-[11px] font-semibold text-[var(--accent)] shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <Link
+                href={resolvedHandle ? `/u/${resolvedHandle}` : '/settings'}
+                title={resolvedHandle ? `View /u/${resolvedHandle}` : 'Account settings'}
+                className="w-6 h-6 rounded-md bg-[var(--accent-soft)] border border-[var(--accent-border)] flex items-center justify-center text-[11px] font-semibold text-[var(--accent)] shrink-0 hover:opacity-85 transition-opacity"
+              >
                 {displayPrimary.replace(/^@/, '').slice(0, 1).toUpperCase()}
-              </div>
+              </Link>
               {!collapsed && (
                 <div className="min-w-0 leading-tight">
-                  <div className="text-xs font-medium text-[var(--text-primary)] truncate">
+                  <Link
+                    href={resolvedHandle ? `/u/${resolvedHandle}` : '/settings'}
+                    className="block text-xs font-medium text-[var(--text-primary)] truncate hover:underline"
+                  >
                     {displayPrimary}
-                  </div>
+                  </Link>
                   {profileError ? (
                     <button
                       type="button"
-                      onClick={e => {
-                        e.preventDefault();
-                        refreshProfile(true);
-                      }}
+                      onClick={() => refreshProfile(true)}
                       className="inline-flex items-center gap-1 text-[11px] text-[var(--error)] hover:underline"
                     >
                       <RotateCcw className="w-2.5 h-2.5" /> Retry profile
@@ -395,7 +396,7 @@ export function Navbar({ handle, streakDays, pageActions }: NavbarProps) {
                   )}
                 </div>
               )}
-            </Link>
+            </div>
 
             <button
               type="button"
@@ -424,7 +425,7 @@ export function Navbar({ handle, streakDays, pageActions }: NavbarProps) {
             </button>
 
             <Link href="/dashboard" className="lg:hidden flex items-center gap-2 shrink-0">
-              <div className="w-6 h-6 rounded-md bg-[var(--accent)] text-white flex items-center justify-center font-semibold text-xs">
+              <div className="w-6 h-6 rounded-md bg-[var(--accent)] text-[var(--accent-ink)] flex items-center justify-center font-semibold text-xs">
                 V
               </div>
             </Link>
@@ -528,10 +529,10 @@ export function Navbar({ handle, streakDays, pageActions }: NavbarProps) {
             className="w-72 max-w-[85vw] h-full bg-[var(--bg-secondary)] border-r border-[var(--border)] flex flex-col justify-between vyora-enter"
             onClick={e => e.stopPropagation()}
           >
-            <div>
-              <div className="h-14 px-4 border-b border-[var(--border)] flex items-center justify-between">
+            <div className="flex-1 min-h-0 flex flex-col overflow-y-auto">
+              <div className="h-14 px-4 border-b border-[var(--border)] flex items-center justify-between shrink-0">
                 <Link href="/dashboard" className="flex items-center gap-2.5" onClick={() => setMobileOpen(false)}>
-                  <div className="w-7 h-7 rounded-lg bg-[var(--accent)] text-white flex items-center justify-center font-semibold text-xs">
+                  <div className="w-7 h-7 rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] flex items-center justify-center font-semibold text-xs">
                     V
                   </div>
                   <div className="leading-tight">
@@ -549,7 +550,7 @@ export function Navbar({ handle, streakDays, pageActions }: NavbarProps) {
                 </button>
               </div>
 
-              <nav className="p-3 space-y-5 overflow-y-auto">
+              <nav className="p-3 space-y-5 overflow-y-auto flex-1">
                 {NAV_GROUPS.map(group => (
                   <div key={group.title} className="space-y-1">
                     <div className="px-2.5 pb-1 text-[11px] font-medium text-[var(--text-muted)]">
@@ -581,7 +582,7 @@ export function Navbar({ handle, streakDays, pageActions }: NavbarProps) {
               </nav>
             </div>
 
-            <div className="p-3 border-t border-[var(--border)] space-y-2">
+            <div className="p-3 border-t border-[var(--border)] space-y-2 shrink-0">
               <button
                 type="button"
                 onClick={toggleTheme}

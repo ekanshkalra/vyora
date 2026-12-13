@@ -17,6 +17,7 @@ import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { useToast } from '@/components/ui/Toast';
 import type { ResourceItem, ResourceType, PriorityLevel, UserResourceProgress } from '@/types/database';
+import { safeExternalUrl } from '@/lib/url';
 import { ExternalLink, Plus, Trash2, Search, BookmarkPlus, Minus, LayoutList, LayoutGrid } from 'lucide-react';
 
 const TYPE_LABEL: Record<ResourceType, string> = {
@@ -57,8 +58,16 @@ export default function MyLibraryPage() {
   const [description, setDescription] = useState('');
   const [saving, setSaving] = useState(false);
 
-  // Debounce timers per resource ID to avoid flooding DB on range slider drag (BUG-06 fix)
+  // Debounce timers and pending saves per resource ID so drags flush cleanly on unmount
   const commitTimersRef = useRef<Record<string, number>>({});
+  const pendingSavesRef = useRef<
+    Record<string, { res: ResourceItem; pct: number; prevEntry?: UserResourceProgress }>
+  >({});
+  const progressMapRef = useRef<Record<string, UserResourceProgress>>({});
+  progressMapRef.current = progressMap;
+  const commitPctRef = useRef<
+    (res: ResourceItem, pct: number, prevEntry?: UserResourceProgress, silentError?: boolean) => Promise<void>
+  >(async () => {});
 
   useEffect(() => {
     if (authChecked && !session?.user) {
@@ -67,8 +76,16 @@ export default function MyLibraryPage() {
   }, [authChecked, router, session?.user]);
 
   useEffect(() => {
+    const timers = commitTimersRef;
+    const pending = pendingSavesRef;
     return () => {
-      Object.values(commitTimersRef.current).forEach(t => window.clearTimeout(t));
+      Object.values(timers.current).forEach(t => window.clearTimeout(t));
+      timers.current = {};
+      const queued = Object.values(pending.current);
+      pending.current = {};
+      for (const item of queued) {
+        void commitPctRef.current(item.res, item.pct, item.prevEntry, true);
+      }
     };
   }, []);
 
@@ -112,6 +129,12 @@ export default function MyLibraryPage() {
   async function addPersonalResource(e: React.FormEvent) {
     e.preventDefault();
     if (!userId || !title.trim() || !url.trim()) return;
+    const safeUrl = safeExternalUrl(url.trim());
+    if (!safeUrl) {
+      toast({ title: 'Invalid URL', description: 'Please enter a valid http:// or https:// URL.', tone: 'error' });
+      return;
+    }
+
     setSaving(true);
     try {
       const { data, error } = await supabase
@@ -119,7 +142,7 @@ export default function MyLibraryPage() {
         .insert({
           owner_id: userId,
           title: title.trim(),
-          url: url.trim(),
+          url: safeUrl,
           category: 'My Library',
           shelf: shelf.trim() || 'General',
           resource_type: resourceType,
@@ -153,7 +176,12 @@ export default function MyLibraryPage() {
     if (!userId) return;
     const cur = progressMap[res.id];
     const visits = (cur?.visits_count || 0) + 1;
-    const pct = cur?.progress_pct || 5;
+    const pct = cur?.progress_pct && cur.progress_pct > 0 ? cur.progress_pct : 5;
+    const completedUnits =
+      cur?.progress_pct && cur.progress_pct > 0
+        ? cur.completed_units
+        : Math.round((pct / 100) * res.total_units);
+
     const { data, error } = await supabase
       .from('user_resource_progress')
       .upsert(
@@ -162,6 +190,7 @@ export default function MyLibraryPage() {
           resource_id: res.id,
           visits_count: visits,
           progress_pct: pct,
+          completed_units: completedUnits,
           last_opened_at: new Date().toISOString()
         },
         { onConflict: 'user_id,resource_id' }
@@ -182,67 +211,109 @@ export default function MyLibraryPage() {
   }
 
   const commitPct = useCallback(
-    async (res: ResourceItem, pct: number) => {
+    async (
+      res: ResourceItem,
+      pct: number,
+      prevEntry?: UserResourceProgress,
+      silentOnUnmount = false
+    ) => {
       if (!userId) return;
       const clamped = Math.max(0, Math.min(100, pct));
       const units = Math.round((clamped / 100) * res.total_units);
 
-      const { data, error } = await supabase
-        .from('user_resource_progress')
-        .upsert(
-          {
-            user_id: userId,
-            resource_id: res.id,
-            progress_pct: clamped,
-            completed_units: units,
-            last_opened_at: new Date().toISOString()
-          },
-          { onConflict: 'user_id,resource_id' }
-        )
-        .select()
-        .single();
+      const rollback = () => {
+        if (silentOnUnmount) return;
+        setProgressMap(prev => {
+          const next = { ...prev };
+          if (prevEntry) {
+            next[res.id] = prevEntry;
+          } else {
+            delete next[res.id];
+          }
+          return next;
+        });
+      };
 
-      if (error) {
-        toast({ title: 'Could not save progress', description: error.message, tone: 'error' });
-        return;
-      }
+      try {
+        const { data, error } = await supabase
+          .from('user_resource_progress')
+          .upsert(
+            {
+              user_id: userId,
+              resource_id: res.id,
+              progress_pct: clamped,
+              completed_units: units,
+              last_opened_at: new Date().toISOString()
+            },
+            { onConflict: 'user_id,resource_id' }
+          )
+          .select()
+          .single();
 
-      await supabase.from('resource_history').insert({
-        user_id: userId,
-        resource_id: res.id,
-        action: clamped === 100 ? 'completed' : 'progress_updated',
-        progress_pct: clamped,
-        source: 'web'
-      });
+        if (error) {
+          rollback();
+          if (!silentOnUnmount) {
+            toast({ title: 'Could not save progress', description: error.message, tone: 'error' });
+          }
+          return;
+        }
 
-      if (data) {
-        setProgressMap(prev => ({ ...prev, [res.id]: data as UserResourceProgress }));
-        if (clamped === 100) {
-          toast({ title: `Completed ${res.title}`, tone: 'success' });
+        await supabase.from('resource_history').insert({
+          user_id: userId,
+          resource_id: res.id,
+          action: clamped === 100 ? 'completed' : 'progress_updated',
+          progress_pct: clamped,
+          source: 'web'
+        });
+
+        if (!silentOnUnmount && data) {
+          setProgressMap(prev => ({ ...prev, [res.id]: data as UserResourceProgress }));
+          if (clamped === 100) {
+            toast({ title: `Completed ${res.title}`, tone: 'success' });
+          }
+        }
+      } catch (err) {
+        rollback();
+        if (!silentOnUnmount) {
+          toast({
+            title: 'Could not save progress',
+            description: err instanceof Error ? err.message : 'Network error.',
+            tone: 'error'
+          });
         }
       }
     },
     [supabase, toast, userId]
   );
 
+  commitPctRef.current = commitPct;
+
   function updatePctOptimistic(res: ResourceItem, nextPct: number, immediateCommit = false) {
+    const existing = progressMapRef.current[res.id];
+    const currentPct = existing?.progress_pct || 0;
     const clamped = Math.max(0, Math.min(100, nextPct));
+
+    if (clamped === currentPct && !pendingSavesRef.current[res.id]) {
+      return;
+    }
+
+    const originalPrev = pendingSavesRef.current[res.id]?.prevEntry ?? existing;
     const units = Math.round((clamped / 100) * res.total_units);
 
     setProgressMap(prev => {
-      const existing = prev[res.id];
+      const cur = prev[res.id];
       return {
         ...prev,
         [res.id]: {
-          id: existing?.id || '',
+          id: cur?.id || '',
           user_id: userId,
           resource_id: res.id,
           progress_pct: clamped,
           completed_units: units,
-          visits_count: existing?.visits_count || 0,
-          resume_note: existing?.resume_note || '',
-          resume_seconds: existing?.resume_seconds || 0,
-          is_pinned: existing?.is_pinned || false,
+          visits_count: cur?.visits_count || 0,
+          resume_note: cur?.resume_note || '',
+          resume_seconds: cur?.resume_seconds || 0,
+          is_pinned: cur?.is_pinned || false,
           last_opened_at: new Date().toISOString()
         }
       };
@@ -250,13 +321,21 @@ export default function MyLibraryPage() {
 
     if (commitTimersRef.current[res.id]) {
       window.clearTimeout(commitTimersRef.current[res.id]);
+      delete commitTimersRef.current[res.id];
     }
 
     if (immediateCommit) {
-      commitPct(res, clamped);
+      delete pendingSavesRef.current[res.id];
+      void commitPct(res, clamped, originalPrev);
     } else {
+      pendingSavesRef.current[res.id] = { res, pct: clamped, prevEntry: originalPrev };
       commitTimersRef.current[res.id] = window.setTimeout(() => {
-        commitPct(res, clamped);
+        const queued = pendingSavesRef.current[res.id];
+        delete pendingSavesRef.current[res.id];
+        delete commitTimersRef.current[res.id];
+        if (queued) {
+          void commitPctRef.current(queued.res, queued.pct, queued.prevEntry);
+        }
       }, 380);
     }
   }
@@ -305,20 +384,22 @@ export default function MyLibraryPage() {
 
         {/* Filter Bar */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <SegmentedTabs
-            value={shelfFilter}
-            onChange={setShelfFilter}
-            options={[
-              { value: 'ALL', label: 'All Shelves', count: resources.length },
-              ...shelves.map(sh => ({
-                value: sh,
-                label: sh,
-                count: resources.filter(r => (r.shelf || 'General') === sh).length
-              }))
-            ]}
-          />
+          <div className="min-w-0 flex-1 overflow-x-auto pb-1 lg:pb-0">
+            <SegmentedTabs
+              value={shelfFilter}
+              onChange={setShelfFilter}
+              options={[
+                { value: 'ALL', label: 'All Shelves', count: resources.length },
+                ...shelves.map(sh => ({
+                  value: sh,
+                  label: sh,
+                  count: resources.filter(r => (r.shelf || 'General') === sh).length
+                }))
+              ]}
+            />
+          </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <div className="relative w-full sm:w-56">
               <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <Input
@@ -342,6 +423,7 @@ export default function MyLibraryPage() {
                 <option value="article">Article</option>
                 <option value="repo">GitHub Repo</option>
                 <option value="book">Book</option>
+                <option value="portal">Portal</option>
               </Select>
             </div>
             <div className="inline-flex items-center p-0.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border)]">
@@ -399,10 +481,12 @@ export default function MyLibraryPage() {
               const visits = p?.visits_count || 0;
               const completedUnits = p?.completed_units || 0;
 
+              const safeUrl = safeExternalUrl(res.url);
+
               return (
                 <article
                   key={res.id}
-                  className="py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-[var(--bg-secondary)]/40 px-2 -mx-2 rounded-lg transition-colors"
+                  className="py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-secondary/40 px-2 -mx-2 rounded-lg transition-colors"
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -416,16 +500,22 @@ export default function MyLibraryPage() {
                       </span>
                     </div>
 
-                    <a
-                      href={res.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => trackOpen(res)}
-                      className="group inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)] hover:text-[var(--accent)] transition-colors"
-                    >
-                      <span className="truncate max-w-2xl">{res.title}</span>
-                      <ExternalLink className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--accent)] shrink-0" />
-                    </a>
+                    {safeUrl ? (
+                      <a
+                        href={safeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => trackOpen(res)}
+                        className="group inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)] hover:text-[var(--accent)] transition-colors"
+                      >
+                        <span className="truncate max-w-2xl">{res.title}</span>
+                        <ExternalLink className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--accent)] shrink-0" />
+                      </a>
+                    ) : (
+                      <div className="text-sm font-semibold text-[var(--text-primary)] truncate max-w-2xl">
+                        {res.title}
+                      </div>
+                    )}
 
                     <p className="text-xs text-[var(--text-secondary)] line-clamp-1 max-w-2xl">
                       {res.description || 'Open resource to begin tracking progress.'}
@@ -493,10 +583,12 @@ export default function MyLibraryPage() {
               const visits = p?.visits_count || 0;
               const completedUnits = p?.completed_units || 0;
 
+              const safeUrl = safeExternalUrl(res.url);
+
               return (
                 <article
                   key={res.id}
-                  className="p-5 rounded-xl border border-[var(--border)] bg-[var(--bg-secondary)]/50 hover:border-[var(--border-strong)] transition-colors flex flex-col justify-between gap-4"
+                  className="p-5 rounded-xl border border-[var(--border)] bg-secondary/50 hover:border-[var(--border-strong)] transition-colors flex flex-col justify-between gap-4"
                 >
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
@@ -518,28 +610,39 @@ export default function MyLibraryPage() {
                       )}
                     </div>
 
-                    <a
-                      href={res.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => trackOpen(res)}
-                      className="group block space-y-1"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <h3 className="text-sm font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)] line-clamp-2">
+                    {safeUrl ? (
+                      <a
+                        href={safeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => trackOpen(res)}
+                        className="group block space-y-1"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <h3 className="text-sm font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)] line-clamp-2">
+                            {res.title}
+                          </h3>
+                          <ExternalLink className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 mt-0.5" />
+                        </div>
+                        <p className="text-xs text-[var(--text-secondary)] line-clamp-2 leading-relaxed">
+                          {res.description || 'Open resource to begin tracking progress.'}
+                        </p>
+                      </a>
+                    ) : (
+                      <div className="space-y-1">
+                        <h3 className="text-sm font-semibold text-[var(--text-primary)] line-clamp-2">
                           {res.title}
                         </h3>
-                        <ExternalLink className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 mt-0.5" />
+                        <p className="text-xs text-[var(--text-secondary)] line-clamp-2 leading-relaxed">
+                          {res.description || 'Resource URL unavailable.'}
+                        </p>
                       </div>
-                      <p className="text-xs text-[var(--text-secondary)] line-clamp-2 leading-relaxed">
-                        {res.description || 'Open resource to begin tracking progress.'}
-                      </p>
-                    </a>
+                    )}
                   </div>
 
                   <div className="space-y-2.5 pt-3 border-t border-[var(--border)]">
                     <div className="flex items-center justify-between text-xs font-mono tabular-nums text-[var(--text-secondary)]">
-                      <span>{visits} opens</span>
+                      <span>{visits} {visits === 1 ? 'open' : 'opens'}</span>
                       <span>
                         {completedUnits}/{res.total_units} {res.unit_label} · <strong className="text-[var(--text-primary)]">{pct}%</strong>
                       </span>
@@ -549,6 +652,7 @@ export default function MyLibraryPage() {
                       <button
                         type="button"
                         onClick={() => updatePctOptimistic(res, pct - 5, true)}
+                        aria-label={`Decrease progress by 5% for ${res.title}`}
                         className="vyora-press w-6 h-6 rounded border border-[var(--border)] bg-[var(--bg-canvas)] flex items-center justify-center text-[var(--text-secondary)]"
                       >
                         <Minus className="w-3 h-3" />
@@ -559,12 +663,14 @@ export default function MyLibraryPage() {
                         max={100}
                         step={5}
                         value={pct}
+                        aria-label={`Progress for ${res.title}`}
                         onChange={e => updatePctOptimistic(res, Number(e.target.value), false)}
                         className="vyora-range flex-1"
                       />
                       <button
                         type="button"
                         onClick={() => updatePctOptimistic(res, pct + 5, true)}
+                        aria-label={`Increase progress by 5% for ${res.title}`}
                         className="vyora-press w-6 h-6 rounded border border-[var(--border)] bg-[var(--bg-canvas)] flex items-center justify-center text-[var(--text-secondary)]"
                       >
                         <Plus className="w-3 h-3" />
@@ -620,9 +726,11 @@ export default function MyLibraryPage() {
                 <option value="youtube">YouTube</option>
                 <option value="docs">Docs</option>
                 <option value="course">Course</option>
+                <option value="practice">Practice</option>
                 <option value="article">Article</option>
                 <option value="repo">GitHub Repo</option>
                 <option value="book">Book / PDF</option>
+                <option value="portal">Portal</option>
               </Select>
             </div>
             <div>

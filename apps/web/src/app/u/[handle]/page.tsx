@@ -4,20 +4,20 @@ import { createServerSupabase } from '@/lib/supabase/server';
 import { Badge } from '@/components/ui/Badge';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ArrowUpRight, Flame, FolderGit2, ShieldCheck } from 'lucide-react';
+import { safeExternalUrl } from '@/lib/url';
 
 export default async function PublicProfilePage({ params }: { params: Promise<{ handle: string }> }) {
   const { handle } = await params;
   const supabase = await createServerSupabase();
 
-  // Select strictly public columns (never read extension_api_key on public profile)
+  // Read exclusively from the hardened public_profiles view (never exposes extension_api_key or email)
   const { data: profile } = await supabase
-    .from('profiles')
+    .from('public_profiles')
     .select(
       'id, handle, full_name, college, branch, current_year, grad_year, known_skills, streak_days, total_study_minutes, is_public'
     )
     .eq('handle', handle)
-    .eq('is_public', true)
-    .single();
+    .maybeSingle();
 
   if (!profile) notFound();
 
@@ -38,7 +38,7 @@ export default async function PublicProfilePage({ params }: { params: Promise<{ 
       <header className="border-b border-[var(--border)] bg-[var(--bg-canvas)]">
         <div className="max-w-4xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between">
           <Link href="/" className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded-md bg-[var(--accent)] text-white flex items-center justify-center font-semibold text-xs">
+            <div className="w-6 h-6 rounded-md bg-[var(--accent)] text-[var(--accent-ink)] flex items-center justify-center font-semibold text-xs">
               V
             </div>
             <span className="font-semibold text-sm text-[var(--text-primary)]">VYORA</span>
@@ -68,7 +68,7 @@ export default async function PublicProfilePage({ params }: { params: Promise<{ 
             </Badge>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border)] border border-[var(--border)] rounded-xl bg-[var(--bg-secondary)]/60">
+          <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border)] border border-[var(--border)] rounded-xl bg-secondary/60">
             <div className="p-4">
               <div className="text-xs text-[var(--text-secondary)]">DSA Solved</div>
               <div className="font-mono text-2xl font-semibold tabular-nums mt-1">{dsaCount || 0}</div>
@@ -106,7 +106,10 @@ export default async function PublicProfilePage({ params }: { params: Promise<{ 
             />
           ) : (
             <div className="divide-y divide-[var(--border)] border-y border-[var(--border)]">
-              {(projects || []).map((p: any) => (
+              {(projects || []).map((p: any) => {
+                const safeRepoUrl = safeExternalUrl(p.repo_url);
+                const safeDemoUrl = safeExternalUrl(p.demo_url);
+                return (
                 <article key={p.id} className="py-5 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
                   <div className="space-y-2 max-w-2xl">
                     <div className="flex flex-wrap items-baseline gap-2.5">
@@ -125,11 +128,11 @@ export default async function PublicProfilePage({ params }: { params: Promise<{ 
                     </div>
                   </div>
 
-                  {(p.repo_url || p.demo_url) && (
+                  {(safeRepoUrl || safeDemoUrl) && (
                     <div className="flex items-center gap-4 shrink-0 text-xs font-medium">
-                      {p.repo_url && (
+                      {safeRepoUrl && (
                         <a
-                          href={p.repo_url}
+                          href={safeRepoUrl}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 text-[var(--accent)] hover:underline"
@@ -137,9 +140,9 @@ export default async function PublicProfilePage({ params }: { params: Promise<{ 
                           GitHub <ArrowUpRight className="w-3.5 h-3.5" />
                         </a>
                       )}
-                      {p.demo_url && (
+                      {safeDemoUrl && (
                         <a
-                          href={p.demo_url}
+                          href={safeDemoUrl}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 text-[var(--accent-secondary)] hover:underline"
@@ -150,7 +153,8 @@ export default async function PublicProfilePage({ params }: { params: Promise<{ 
                     </div>
                   )}
                 </article>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

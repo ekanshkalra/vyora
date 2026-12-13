@@ -27,7 +27,7 @@ export function ProgressBar({
       aria-valuenow={Math.round(clamped)}
       aria-valuemin={0}
       aria-valuemax={100}
-      className={`w-full rounded-full bg-[var(--bg-elevated)] border border-[var(--border)]/60 overflow-hidden ${hClass} ${className}`}
+      className={`w-full rounded-full bg-[var(--bg-elevated)] border border-border/60 overflow-hidden ${hClass} ${className}`}
     >
       <div
         className={`h-full rounded-full transition-[width] duration-300 ease-out ${TONE_CLASSES[tone]}`}

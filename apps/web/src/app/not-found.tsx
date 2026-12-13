@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { Compass, ArrowLeft } from 'lucide-react';
-import { Button } from '@/components/ui/Button';
+import { buttonVariants } from '@/components/ui/Button';
 
 export default function NotFound() {
   return (
@@ -19,15 +19,11 @@ export default function NotFound() {
           </p>
         </div>
         <div className="flex items-center justify-center gap-2 pt-1">
-          <Link href="/dashboard">
-            <Button type="button">
-              <ArrowLeft className="w-3.5 h-3.5" /> Back to Dashboard
-            </Button>
+          <Link href="/dashboard" className={buttonVariants({ variant: 'primary' })}>
+            <ArrowLeft className="w-3.5 h-3.5" /> Back to Dashboard
           </Link>
-          <Link href="/">
-            <Button type="button" variant="secondary">
-              Home
-            </Button>
+          <Link href="/" className={buttonVariants({ variant: 'secondary' })}>
+            Home
           </Link>
         </div>
       </div>

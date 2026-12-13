@@ -2,20 +2,38 @@
 
 import type { Profile, PortfolioProject } from '@/types/database';
 
+const TEX_ESCAPES: Record<string, string> = {
+  '\\': '\\textbackslash{}',
+  '&': '\\&',
+  '%': '\\%',
+  '$': '\\$',
+  '#': '\\#',
+  '_': '\\_',
+  '{': '\\{',
+  '}': '\\}',
+  '^': '\\textasciicircum{}',
+  '~': '\\textasciitilde{}'
+};
+
 function texEsc(input: string): string {
-  return String(input || '')
-    .replace(/\\/g, '\\textbackslash{}')
-    .replace(/&/g, '\\&')
-    .replace(/%/g, '\\%')
-    .replace(/\$/g, '\\$')
-    .replace(/#/g, '\\#')
-    .replace(/_/g, '\\_')
-    .replace(/\{/g, '\\{')
-    .replace(/\}/g, '\\}');
+  return String(input || '').replace(/[\\&%$#_{}^~]/g, ch => TEX_ESCAPES[ch] ?? ch);
 }
 
 function texUrl(raw: string): string {
-  return String(raw || '').trim().replace(/[%#{}]/g, '');
+  const cleaned = String(raw || '').trim().replace(/[\\\s{}%#]/g, '');
+  if (!cleaned) return '';
+  if (/^[a-zA-Z0-9_-]+$/.test(cleaned)) {
+    return cleaned;
+  }
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString().replace(/[\\\s{}%#]/g, '');
+    }
+    return '';
+  } catch {
+    return '';
+  }
 }
 
 export function generateAtsLatex(
@@ -42,10 +60,11 @@ export function generateAtsLatex(
     })
     .join('\n');
 
+  const safeGhUser = texUrl(profile.github_username || '');
   const headerParts = [
-    texEsc(profile.college || 'B.Tech CS / AI\\&ML'),
-    profile.github_username
-      ? `\\href{https://github.com/${texUrl(profile.github_username)}}{github.com/${texEsc(profile.github_username)}}`
+    texEsc(profile.college || 'B.Tech CS / AI&ML'),
+    safeGhUser
+      ? `\\href{https://github.com/${safeGhUser}}{github.com/${texEsc(profile.github_username)}}`
       : null,
     profile.handle ? `VYORA: /u/${texEsc(profile.handle)}` : null
   ].filter(Boolean);

@@ -28,7 +28,7 @@ export function TableBody({ className = '', children, ...props }: HTMLAttributes
 
 export function TableRow({ className = '', children, ...props }: HTMLAttributes<HTMLTableRowElement>) {
   return (
-    <tr className={`transition-colors hover:bg-[var(--bg-elevated)]/60 ${className}`} {...props}>
+    <tr className={`transition-colors hover:bg-elevated/60 ${className}`} {...props}>
       {children}
     </tr>
   );

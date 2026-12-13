@@ -44,6 +44,25 @@ export default function OnboardingPage() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    const trimmedName = fullName.trim();
+    const trimmedCollege = college.trim();
+    if (!trimmedName) {
+      toast({
+        title: 'Full name is required',
+        description: 'Please enter a valid full name (whitespace alone is not allowed).',
+        tone: 'error'
+      });
+      return;
+    }
+    if (!trimmedCollege) {
+      toast({
+        title: 'College / University is required',
+        description: 'Please enter your college or university.',
+        tone: 'error'
+      });
+      return;
+    }
+
     setSaving(true);
 
     let userId = session?.user?.id;
@@ -61,9 +80,9 @@ export default function OnboardingPage() {
     const { error } = await supabase
       .from('profiles')
       .update({
-        full_name: fullName.trim(),
-        college: college.trim(),
-        branch: branch.trim(),
+        full_name: trimmedName,
+        college: trimmedCollege,
+        branch: branch.trim() || 'CS / AI & ML',
         current_year: currentYear,
         grad_year: gradYear,
         target_track: targetTrack,
@@ -109,7 +128,7 @@ export default function OnboardingPage() {
       <header className="border-b border-[var(--border)] bg-[var(--bg-canvas)]">
         <div className="max-w-3xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-7 h-7 rounded-lg bg-[var(--accent)] text-white flex items-center justify-center font-semibold text-xs">
+            <div className="w-7 h-7 rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] flex items-center justify-center font-semibold text-xs">
               V
             </div>
             <span className="font-semibold text-sm tracking-tight">VYORA Setup</span>
@@ -241,7 +260,7 @@ export default function OnboardingPage() {
                     <span
                       className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
                         active
-                          ? 'bg-[var(--accent)] border-[var(--accent)] text-white'
+                          ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-ink)]'
                           : 'border-[var(--border-strong)] text-[var(--text-muted)]'
                       }`}
                     >

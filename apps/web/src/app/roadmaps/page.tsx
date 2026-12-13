@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { useProfile } from '@/components/ProfileProvider';
@@ -8,14 +8,16 @@ import { Navbar } from '@/components/Navbar';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
-import { Input, Select } from '@/components/ui/Input';
+import { FieldLabel, Input, Select } from '@/components/ui/Input';
 import { ProgressBar } from '@/components/ui/ProgressBar';
 import { SegmentedTabs } from '@/components/ui/Tabs';
 import { Dropdown } from '@/components/ui/Dropdown';
+import { Dialog } from '@/components/ui/Dialog';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { useToast } from '@/components/ui/Toast';
+import { safeExternalUrl } from '@/lib/url';
 import type { Roadmap, RoadmapNode, NodeStatus, ResourceItem } from '@/types/database';
 import {
   GitFork,
@@ -25,7 +27,9 @@ import {
   Search,
   ArrowUpRight,
   ChevronDown,
-  Map as MapIcon
+  Map as MapIcon,
+  Pencil,
+  Trash2
 } from 'lucide-react';
 
 const STATUS_META: Record<
@@ -54,6 +58,12 @@ export default function RoadmapsPage() {
   const [statusMap, setStatusMap] = useState<Record<string, NodeStatus>>({});
   const [resourceBySlug, setResourceBySlug] = useState<Record<string, ResourceItem>>({});
   const [forking, setForking] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameTitle, setRenameTitle] = useState('');
+  const [renaming, setRenaming] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [deletingFork, setDeletingFork] = useState(false);
+  const prevSelectedIdRef = useRef<string>('');
 
   const [phaseFilter, setPhaseFilter] = useState<string>('ALL');
   const [search, setSearch] = useState('');
@@ -100,8 +110,10 @@ export default function RoadmapsPage() {
   }, [supabase]);
 
   useEffect(() => {
-    loadCatalog();
-  }, [loadCatalog]);
+    if (authChecked && session?.user) {
+      loadCatalog();
+    }
+  }, [authChecked, loadCatalog, session?.user]);
 
   const loadNodes = useCallback(async () => {
     if (!selectedId) return;
@@ -138,7 +150,10 @@ export default function RoadmapsPage() {
         map[p.node_id] = p.status;
       });
       setStatusMap(map);
-      setPhaseFilter('ALL');
+      if (prevSelectedIdRef.current !== selectedId) {
+        prevSelectedIdRef.current = selectedId;
+        setPhaseFilter('ALL');
+      }
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Network error loading milestones.');
     } finally {
@@ -206,30 +221,115 @@ export default function RoadmapsPage() {
         return;
       }
 
-      if (forked && nodes.length > 0) {
-        const { error: nodesInsertErr } = await supabase.from('roadmap_nodes').insert(
-          nodes.map(n => ({
-            roadmap_id: forked.id,
-            month_index: n.month_index,
-            phase: n.phase,
-            title: n.title,
-            description: n.description,
-            skill_tag: n.skill_tag,
-            est_hours: n.est_hours,
-            sort_order: n.sort_order,
-            linked_resource_slugs: n.linked_resource_slugs
-          }))
-        );
-        if (nodesInsertErr) {
-          toast({ title: 'Fork created, milestones failed', description: nodesInsertErr.message, tone: 'error' });
-          return;
+      if (forked) {
+        if (nodes.length > 0) {
+          const { error: nodesInsertErr } = await supabase.from('roadmap_nodes').insert(
+            nodes.map(n => ({
+              roadmap_id: forked.id,
+              month_index: n.month_index,
+              phase: n.phase,
+              title: n.title,
+              description: n.description,
+              skill_tag: n.skill_tag,
+              est_hours: n.est_hours,
+              sort_order: n.sort_order,
+              linked_resource_slugs: n.linked_resource_slugs
+            }))
+          );
+          if (nodesInsertErr) {
+            toast({ title: 'Fork created, milestones failed', description: nodesInsertErr.message, tone: 'error' });
+            return;
+          }
         }
-        setRoadmaps(prev => [forked as Roadmap, ...prev]);
+
+        // Only update forks_count when RLS allows it (user owns source non-official fork);
+        // 004_security_and_pods.sql does not expose a cross-user forks_count increment RPC.
+        let updatedForkCount = current.forks_count;
+        if (current.owner_id === userId && !current.is_official) {
+          const nextForkCount = (current.forks_count || 0) + 1;
+          const { error: countErr } = await supabase
+            .from('roadmaps')
+            .update({ forks_count: nextForkCount })
+            .eq('id', current.id)
+            .eq('owner_id', userId);
+          if (!countErr) {
+            updatedForkCount = nextForkCount;
+          }
+        }
+
+        setRoadmaps(prev => [
+          forked as Roadmap,
+          ...prev.map(r => (r.id === current.id ? { ...r, forks_count: updatedForkCount } : r))
+        ]);
         setSelectedId(forked.id);
         toast({ title: 'Roadmap forked to your account', tone: 'success' });
       }
     } finally {
       setForking(false);
+    }
+  }
+
+  async function renameSelectedFork(e: React.FormEvent) {
+    e.preventDefault();
+    const userId = session?.user?.id;
+    const current = roadmaps.find(r => r.id === selectedId);
+    const trimmed = renameTitle.trim();
+    if (!userId || !current || current.is_official || current.owner_id !== userId || !trimmed) return;
+
+    setRenaming(true);
+    try {
+      const { data, error } = await supabase
+        .from('roadmaps')
+        .update({ title: trimmed })
+        .eq('id', current.id)
+        .eq('owner_id', userId)
+        .select()
+        .single();
+
+      if (error) {
+        toast({ title: 'Could not rename roadmap', description: error.message, tone: 'error' });
+        return;
+      }
+
+      if (data) {
+        setRoadmaps(prev => prev.map(r => (r.id === current.id ? (data as Roadmap) : r)));
+      }
+      setRenameOpen(false);
+      toast({ title: 'Roadmap renamed', tone: 'success' });
+    } finally {
+      setRenaming(false);
+    }
+  }
+
+  async function deleteSelectedFork() {
+    const userId = session?.user?.id;
+    const current = roadmaps.find(r => r.id === selectedId);
+    if (!userId || !current || current.is_official || current.owner_id !== userId) return;
+
+    setDeletingFork(true);
+    try {
+      const { error } = await supabase
+        .from('roadmaps')
+        .delete()
+        .eq('id', current.id)
+        .eq('owner_id', userId);
+
+      if (error) {
+        toast({ title: 'Could not delete fork', description: error.message, tone: 'error' });
+        return;
+      }
+
+      const remaining = roadmaps.filter(r => r.id !== current.id);
+      setRoadmaps(remaining);
+      setSelectedId(remaining[0]?.id || '');
+      if (remaining.length === 0) {
+        setNodes([]);
+        setStatusMap({});
+      }
+      setDeleteConfirmOpen(false);
+      toast({ title: `Deleted ${current.title}`, tone: 'info' });
+    } finally {
+      setDeletingFork(false);
     }
   }
 
@@ -267,6 +367,9 @@ export default function RoadmapsPage() {
   }, [visibleNodes]);
 
   const selectedRoadmap = roadmaps.find(r => r.id === selectedId);
+  const canManageSelectedFork = Boolean(
+    selectedRoadmap && session?.user?.id && selectedRoadmap.owner_id === session.user.id && !selectedRoadmap.is_official
+  );
   const isLoading = loadingList || loadingNodes;
 
   return (
@@ -301,6 +404,29 @@ export default function RoadmapsPage() {
                 <GitFork className="w-3.5 h-3.5" />
                 {forking ? 'Forking...' : 'Fork Roadmap'}
               </Button>
+              {canManageSelectedFork && (
+                <>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => {
+                      setRenameTitle(selectedRoadmap?.title || '');
+                      setRenameOpen(true);
+                    }}
+                    aria-label="Rename fork"
+                  >
+                    <Pencil className="w-3.5 h-3.5" /> Rename
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="danger"
+                    onClick={() => setDeleteConfirmOpen(true)}
+                    aria-label="Delete fork"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Delete
+                  </Button>
+                </>
+              )}
             </>
           }
         />
@@ -318,25 +444,25 @@ export default function RoadmapsPage() {
 
         {/* Compact Progress Strip */}
         <section className="space-y-3 pb-4 border-b border-[var(--border)]">
-          <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border)] border border-[var(--border)] rounded-xl bg-[var(--bg-secondary)]/60">
-            <div className="p-3.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-px bg-[var(--border)] border border-[var(--border)] rounded-xl overflow-hidden">
+            <div className="p-3.5 bg-[var(--bg-secondary)]">
               <div className="text-xs text-[var(--text-muted)]">Completion</div>
               <div className="font-mono text-xl font-semibold tabular-nums mt-0.5">{pct}%</div>
             </div>
-            <div className="p-3.5">
+            <div className="p-3.5 bg-[var(--bg-secondary)]">
               <div className="text-xs text-[var(--text-muted)]">Completed</div>
               <div className="font-mono text-xl font-semibold tabular-nums text-[var(--success)] mt-0.5">
                 {completedCount - skippedCount}
                 <span className="text-xs font-normal text-[var(--text-muted)]"> / {nodes.length}</span>
               </div>
             </div>
-            <div className="p-3.5">
+            <div className="p-3.5 bg-[var(--bg-secondary)]">
               <div className="text-xs text-[var(--text-muted)]">In Progress / Skipped</div>
               <div className="font-mono text-xl font-semibold tabular-nums mt-0.5">
                 {inProgressCount} <span className="text-sm font-normal text-[var(--text-muted)]">· {skippedCount} skip</span>
               </div>
             </div>
-            <div className="p-3.5">
+            <div className="p-3.5 bg-[var(--bg-secondary)]">
               <div className="text-xs text-[var(--text-muted)]">Est. Remaining</div>
               <div className="font-mono text-xl font-semibold tabular-nums mt-0.5">{remainingHours.toFixed(0)}h</div>
             </div>
@@ -440,7 +566,7 @@ export default function RoadmapsPage() {
                   </div>
 
                   {/* Structured Hairline Milestone Rows (NOT Box Cards) */}
-                  <div className="divide-y divide-[var(--border)] border-y border-[var(--border)] bg-[var(--bg-secondary)]/30 rounded-lg">
+                  <div className="divide-y divide-[var(--border)] border-y border-[var(--border)] bg-secondary/30 rounded-lg">
                     {monthNodes.map(node => {
                       const st: NodeStatus = statusMap[node.id] || 'not_started';
                       const meta = STATUS_META[st];
@@ -450,7 +576,7 @@ export default function RoadmapsPage() {
                         <div
                           key={node.id}
                           className={`px-3.5 sm:px-4 py-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-3 transition-colors ${
-                            st === 'in_progress' ? 'bg-[var(--accent-soft)]/40' : 'hover:bg-[var(--bg-elevated)]/40'
+                            st === 'in_progress' ? 'bg-accent/[0.06]' : 'hover:bg-elevated/40'
                           }`}
                         >
                           <div className="flex items-start gap-3 min-w-0 flex-1">
@@ -461,13 +587,13 @@ export default function RoadmapsPage() {
                               className="vyora-press mt-0.5 shrink-0 rounded-full focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
                             >
                               {st === 'completed' ? (
-                                <CheckCircle2 className="w-4.5 h-4.5 text-[var(--success)]" />
+                                <CheckCircle2 className="w-[18px] h-[18px] text-[var(--success)]" />
                               ) : st === 'skipped' ? (
-                                <FastForward className="w-4.5 h-4.5 text-[var(--accent-secondary)]" />
+                                <FastForward className="w-[18px] h-[18px] text-[var(--accent-secondary)]" />
                               ) : st === 'in_progress' ? (
-                                <Circle className="w-4.5 h-4.5 text-[var(--accent)] fill-[var(--accent-soft)]" />
+                                <Circle className="w-[18px] h-[18px] text-[var(--accent)] fill-[var(--accent-soft)]" />
                               ) : (
-                                <Circle className="w-4.5 h-4.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]" />
+                                <Circle className="w-[18px] h-[18px] text-[var(--text-muted)] hover:text-[var(--text-primary)]" />
                               )}
                             </button>
 
@@ -491,11 +617,12 @@ export default function RoadmapsPage() {
                                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1">
                                   {node.linked_resource_slugs.map(slug => {
                                     const res = resourceBySlug[slug];
-                                    if (!res) return null;
+                                    const safeUrl = safeExternalUrl(res?.url);
+                                    if (!res || !safeUrl) return null;
                                     return (
                                       <a
                                         key={slug}
-                                        href={res.url}
+                                        href={safeUrl}
                                         target="_blank"
                                         rel="noopener noreferrer"
                                         className="inline-flex items-center gap-1 text-xs text-[var(--accent)] hover:underline"
@@ -560,6 +687,60 @@ export default function RoadmapsPage() {
           </div>
         )}
       </main>
+
+      <Dialog
+        open={renameOpen}
+        onClose={() => !renaming && setRenameOpen(false)}
+        title="Rename Roadmap Fork"
+        description="Update the display title for your personal forked roadmap."
+      >
+        <form onSubmit={renameSelectedFork} className="space-y-4">
+          <div>
+            <FieldLabel htmlFor="fork-rename-title">Roadmap Title *</FieldLabel>
+            <Input
+              id="fork-rename-title"
+              required
+              value={renameTitle}
+              onChange={e => setRenameTitle(e.target.value)}
+              placeholder="My Customized Track"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={renaming}
+              onClick={() => setRenameOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" loading={renaming} disabled={!renameTitle.trim()}>
+              Save Title
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      <Dialog
+        open={deleteConfirmOpen}
+        onClose={() => !deletingFork && setDeleteConfirmOpen(false)}
+        title="Delete Forked Roadmap"
+        description={`This permanently removes "${selectedRoadmap?.title || 'this fork'}" and its cloned milestones from your account.`}
+      >
+        <div className="flex justify-end gap-2 pt-2">
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={deletingFork}
+            onClick={() => setDeleteConfirmOpen(false)}
+          >
+            Cancel
+          </Button>
+          <Button type="button" variant="danger" loading={deletingFork} onClick={deleteSelectedFork}>
+            Delete Fork
+          </Button>
+        </div>
+      </Dialog>
     </div>
   );
 }

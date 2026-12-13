@@ -1,8 +1,8 @@
 import { forwardRef, type ButtonHTMLAttributes } from 'react';
 import { Loader2 } from 'lucide-react';
 
-type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
-type ButtonSize = 'sm' | 'md' | 'lg';
+export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
+export type ButtonSize = 'sm' | 'md' | 'lg';
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
@@ -18,7 +18,7 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   ghost:
     'bg-transparent hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent',
   danger:
-    'bg-[var(--error-soft)] hover:bg-[var(--error)] text-[var(--error)] hover:text-white border border-[var(--error)]/30'
+    'bg-[var(--error-soft)] hover:bg-[var(--error)] text-[var(--error)] hover:text-[var(--accent-ink)] border border-error/30'
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
@@ -27,13 +27,25 @@ const SIZE_CLASSES: Record<ButtonSize, string> = {
   lg: 'h-10 px-4 text-sm font-medium rounded-lg gap-2'
 };
 
+export function buttonVariants({
+  variant = 'primary',
+  size = 'md',
+  className = ''
+}: {
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+  className?: string;
+} = {}) {
+  return `vyora-press inline-flex items-center justify-center font-medium whitespace-nowrap disabled:opacity-50 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`;
+}
+
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
   ({ variant = 'primary', size = 'md', loading = false, disabled, className = '', children, ...props }, ref) => {
     return (
       <button
         ref={ref}
         disabled={disabled || loading}
-        className={`vyora-press inline-flex items-center justify-center font-medium whitespace-nowrap disabled:opacity-50 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
+        className={buttonVariants({ variant, size, className })}
         {...props}
       >
         {loading && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}

@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 
 export type ThemeMode = 'dark' | 'light';
 
@@ -34,23 +34,25 @@ function applyThemeToDocument(mode: ThemeMode) {
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [theme, setThemeState] = useState<ThemeMode>('dark');
+  const themeRef = useRef<ThemeMode>('dark');
 
   useEffect(() => {
-    const isLight = document.documentElement.classList.contains('light');
-    setThemeState(isLight ? 'light' : 'dark');
+    const initial: ThemeMode = document.documentElement.classList.contains('light') ? 'light' : 'dark';
+    themeRef.current = initial;
+    setThemeState(initial);
   }, []);
 
   const setTheme = useCallback((next: ThemeMode) => {
+    themeRef.current = next;
     setThemeState(next);
     applyThemeToDocument(next);
   }, []);
 
   const toggleTheme = useCallback(() => {
-    setThemeState(prev => {
-      const next: ThemeMode = prev === 'dark' ? 'light' : 'dark';
-      applyThemeToDocument(next);
-      return next;
-    });
+    const next: ThemeMode = themeRef.current === 'dark' ? 'light' : 'dark';
+    themeRef.current = next;
+    setThemeState(next);
+    applyThemeToDocument(next);
   }, []);
 
   return (

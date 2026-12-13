@@ -1,6 +1,13 @@
 import { NextResponse } from 'next/server';
+import { createServerSupabase } from '@/lib/supabase/server';
 
 export async function GET(request: Request) {
+  const supabase = await createServerSupabase();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) {
+    return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+  }
+
   const { searchParams } = new URL(request.url);
   const username = searchParams.get('username')?.trim();
 
@@ -24,13 +31,22 @@ export async function GET(request: Request) {
       next: { revalidate: 300 }
     });
 
+    if (!res.ok) {
+      if (res.status === 403 || res.status === 429) {
+        return NextResponse.json({ error: 'LeetCode rate limit reached. Try again later.' }, { status: 429 });
+      }
+      return NextResponse.json({ error: 'LeetCode API request failed' }, { status: 502 });
+    }
+
     const json = await res.json();
     const stats = json?.data?.matchedUser?.submitStats?.acSubmissionNum;
     if (!stats) {
       return NextResponse.json({ error: 'LeetCode user not found' }, { status: 404 });
     }
 
-    const mapped = Object.fromEntries(stats.map((s: { difficulty: string; count: number }) => [s.difficulty.toLowerCase(), s.count]));
+    const mapped = Object.fromEntries(
+      stats.map((s: { difficulty: string; count: number }) => [s.difficulty.toLowerCase(), s.count])
+    );
     return NextResponse.json({
       username,
       total: mapped.all || 0,
